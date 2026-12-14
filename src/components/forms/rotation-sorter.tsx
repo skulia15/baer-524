@@ -5,7 +5,7 @@ import {
   DndContext,
   type DragEndEvent,
   KeyboardSensor,
-  PointerSensor,
+  MouseSensor,
   TouchSensor,
   closestCenter,
   useSensor,
@@ -28,28 +28,29 @@ interface RotationSorterProps {
 }
 
 function SortableItem({ household, index }: { household: Household; index: number }) {
-  const { attributes, listeners, setNodeRef, transform, transition } = useSortable({
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: household.id,
   })
 
   const style = {
     transform: CSS.Transform.toString(transform),
     transition,
+    // Stops iOS from popping the link/copy menu on the long-press that starts a touch drag
+    WebkitTouchCallout: 'none' as const,
   }
 
+  // The whole row is the drag target: a tiny grip icon is too small to hit with a finger.
   return (
     <div
       ref={setNodeRef}
       style={style}
-      className="flex items-center gap-3 rounded-xl border border-stone-200 bg-white px-3 py-3 shadow-sm"
+      {...attributes}
+      {...listeners}
+      className={`flex cursor-grab touch-manipulation select-none items-center gap-3 rounded-xl border bg-white px-3 py-3.5 active:cursor-grabbing ${
+        isDragging ? 'relative z-10 border-green-600 shadow-lg' : 'border-stone-200 shadow-sm'
+      }`}
     >
-      <span
-        {...attributes}
-        {...listeners}
-        className="cursor-grab text-stone-300 active:cursor-grabbing"
-      >
-        <GripVertical className="h-4 w-4" />
-      </span>
+      <GripVertical className="h-5 w-5 shrink-0 text-stone-400" />
       <span
         className="h-4 w-4 flex-shrink-0 rounded-full"
         style={{ backgroundColor: household.color }}
@@ -63,8 +64,10 @@ function SortableItem({ household, index }: { household: Household; index: numbe
 
 export function RotationSorter({ households, order, onChange }: RotationSorterProps) {
   const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 8 } }),
-    useSensor(TouchSensor, { activationConstraint: { delay: 200, tolerance: 5 } }),
+    // Mouse + Touch rather than PointerSensor: on phones a pointer drag competes with page
+    // scrolling and gets cancelled. A short press-and-hold starts the drag; a swipe still scrolls.
+    useSensor(MouseSensor, { activationConstraint: { distance: 8 } }),
+    useSensor(TouchSensor, { activationConstraint: { delay: 150, tolerance: 8 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   )
 

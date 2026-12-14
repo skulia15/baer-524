@@ -136,7 +136,10 @@ export function UppsetningClient() {
       )}
 
       <section className="mb-6">
-        <p className="mb-3 text-sm font-medium text-stone-700">Snúningsröð:</p>
+        <p className="text-sm font-medium text-stone-700">Snúningsröð:</p>
+        <p className="mb-3 text-xs text-stone-500">
+          Haltu fingri á fjölskyldu og dragðu til að breyta röðinni. Sú efsta fær viku 1.
+        </p>
         <RotationSorter households={households} order={order} onChange={setOrder} />
       </section>
 
@@ -206,7 +209,8 @@ export function UppsetningClient() {
           <p className="mb-1 text-sm font-semibold text-amber-900">Ertu viss?</p>
           <p className="mb-4 text-xs text-amber-800">
             Allar skipti- og dagabeiðnir, staðfestir notkunardagar og ónotaðir dagar verða
-            fjarlægðir þegar uppsetningu ársins er breytt.
+            fjarlægðir þegar uppsetningu ársins er breytt. Ef næstu ár eru þegar til er snúningsröð
+            þeirra uppfærð svo snúningurinn haldi áfram, og það sama gildir um þau.
           </p>
           <div className="flex gap-2">
             <button

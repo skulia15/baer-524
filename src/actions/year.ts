@@ -128,42 +128,87 @@ export async function saveRotation(yearId: string, rotationOrder: string[]) {
     .select('*')
     .eq('house_id', yearRecord.house_id)
   if (!households) return { error: 'Fjölskyldur ekki fundnar' }
+  if (!sameOrder([...rotationOrder].sort(), households.map((h) => h.id).sort()))
+    return { error: 'Ógild snúningsröð' }
 
-  await createServiceClient().from('allocation_change').insert({
-    year_id: yearId,
-    changed_by: user.id,
-    change_type: 'rotation_order',
-    old_value: yearRecord.rotation_order,
-    new_value: rotationOrder,
-  })
+  const typedHouseholds = households as Household[]
+  const updatedYear: Year = { ...(yearRecord as Year), rotation_order: rotationOrder }
+  const err = await applyRotation(yearRecord as Year, updatedYear, typedHouseholds, user.id)
+  if (err) return { error: err }
 
-  const { error: updateErr } = await createServiceClient()
-    .from('year')
-    .update({ rotation_order: rotationOrder })
-    .eq('id', yearId)
-  if (updateErr) return { error: updateErr.message }
+  // Re-chain later years so each still carries on from where the previous one ends.
+  const changedYears = [yearRecord.year]
+  let previous = updatedYear
+  for (;;) {
+    const { data: next } = await supabase
+      .from('year')
+      .select('*')
+      .eq('house_id', yearRecord.house_id)
+      .eq('year', previous.year + 1)
+      .maybeSingle()
+    if (!next) break
+    const continued: Year = {
+      ...(next as Year),
+      rotation_order: continueRotation(previous, typedHouseholds),
+    }
+    if (sameOrder(next.rotation_order, continued.rotation_order)) break
+    const chainErr = await applyRotation(next as Year, continued, typedHouseholds, user.id)
+    if (chainErr) return { error: chainErr }
+    changedYears.push(next.year)
+    previous = continued
+  }
 
-  // Must delete referencing rows first — request and swap_proposal have non-cascading FKs to week_allocation.
-  // No RLS delete policy exists on these tables so service client is required.
-  const service = createServiceClient()
-  await service.from('swap_proposal').delete().eq('year_id', yearId)
-  await service.from('request').delete().eq('year_id', yearId)
-
-  const { error: deleteErr } = await service.from('week_allocation').delete().eq('year_id', yearId)
-  if (deleteErr) return { error: deleteErr.message }
-
-  const updatedYear: Year = { ...yearRecord, rotation_order: rotationOrder }
-  const allocations = generateAllocations(updatedYear, households as Household[])
-
-  const { error: insertErr } = await createServiceClient()
-    .from('week_allocation')
-    .insert(allocations)
-  if (insertErr) return { error: insertErr.message }
-
-  await notifyAllUsers(supabase, yearRecord.house_id, 'Snúningsröð ' + yearRecord.year + ' uppfærð')
+  await notifyAllUsers(
+    supabase,
+    yearRecord.house_id,
+    `Snúningsröð ${changedYears.join(', ')} uppfærð`,
+  )
 
   revalidatePath('/dagatal')
   return { success: true }
+}
+
+const sameOrder = (a: string[], b: string[]) =>
+  a.length === b.length && a.every((id, i) => id === b[i])
+
+// Stores a new rotation order for a year and regenerates its weeks. Returns an error message on failure.
+async function applyRotation(
+  current: Year,
+  updated: Year,
+  households: Household[],
+  userId: string,
+): Promise<string | null> {
+  const service = createServiceClient()
+
+  await service.from('allocation_change').insert({
+    year_id: current.id,
+    changed_by: userId,
+    change_type: 'rotation_order',
+    old_value: current.rotation_order,
+    new_value: updated.rotation_order,
+  })
+
+  const { error: updateErr } = await service
+    .from('year')
+    .update({ rotation_order: updated.rotation_order })
+    .eq('id', current.id)
+  if (updateErr) return updateErr.message
+
+  // Must delete referencing rows first — request and swap_proposal have non-cascading FKs to week_allocation.
+  // No RLS delete policy exists on these tables so service client is required.
+  await service.from('swap_proposal').delete().eq('year_id', current.id)
+  await service.from('request').delete().eq('year_id', current.id)
+
+  const { error: deleteErr } = await service
+    .from('week_allocation')
+    .delete()
+    .eq('year_id', current.id)
+  if (deleteErr) return deleteErr.message
+
+  const { error: insertErr } = await service
+    .from('week_allocation')
+    .insert(generateAllocations(updated, households))
+  return insertErr?.message ?? null
 }
 
 export async function updateSpringWeek(yearId: string, weekNumber: number | null) {
