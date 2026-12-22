@@ -1,6 +1,8 @@
 import { loginError } from '@/lib/sign-in'
 import type { Metadata } from 'next'
 import Image from 'next/image'
+import Link from 'next/link'
+import { authLinkClass } from '../auth-card'
 import { LoginForm } from './login-form'
 
 export const metadata: Metadata = { title: 'Innskráning' }
@@ -39,6 +41,9 @@ export default async function LoginPage({
           <div className="rounded-2xl bg-white p-6 shadow-sm ring-1 ring-stone-200">
             <LoginForm next={next} initialError={error && loginError(error)} />
           </div>
+          <Link href="/personuvernd" className={`mt-4 ${authLinkClass}`}>
+            Persónuvernd
+          </Link>
         </div>
       </div>
     </div>
