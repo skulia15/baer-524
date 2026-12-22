@@ -2,8 +2,8 @@
 
 import { cancelRequest } from '@/actions/request'
 import { cancelSwap } from '@/actions/swap'
-import { useBanner } from '@/hooks/use-banner'
-import { useRouter } from 'next/navigation'
+import { ConfirmButtons } from '@/components/forms/confirm-buttons'
+import { useSubmit } from '@/hooks/use-submit'
 import { useState } from 'react'
 
 interface CancelFormProps {
@@ -11,57 +11,48 @@ interface CancelFormProps {
   id: string
 }
 
+const TEXT = {
+  request: {
+    button: 'Afturkalla beiðni',
+    question: 'Viltu afturkalla beiðnina?',
+    done: 'Beiðni afturkölluð',
+  },
+  swap: {
+    button: 'Afturkalla tillögu',
+    question: 'Viltu afturkalla tillöguna?',
+    done: 'Tillaga afturkölluð',
+  },
+}
+
 export function CancelForm({ type, id }: CancelFormProps) {
-  const router = useRouter()
-  const { showBanner } = useBanner()
+  const { submit, submitting } = useSubmit()
   const [confirming, setConfirming] = useState(false)
-  const [loading, setLoading] = useState(false)
+  const text = TEXT[type]
 
-  async function handleCancel() {
-    setLoading(true)
-    const result = type === 'request' ? await cancelRequest(id) : await cancelSwap(id)
-    if (result.error) {
-      showBanner(result.error, 'error')
-      setLoading(false)
-    } else {
-      showBanner(type === 'request' ? 'Beiðni afturkölluð' : 'Skiptatillaga afturkölluð')
-      router.push('/tilkynningar')
-    }
-  }
-
-  if (!confirming) {
+  if (confirming) {
     return (
-      <button
-        type="button"
-        onClick={() => setConfirming(true)}
-        className="w-full rounded-xl border border-stone-200 py-3 text-sm text-stone-600 transition-colors hover:bg-stone-50"
-      >
-        Hætta við
-      </button>
+      <ConfirmButtons
+        question={text.question}
+        confirmLabel="Já, afturkalla"
+        busy={submitting}
+        onCancel={() => setConfirming(false)}
+        onConfirm={() =>
+          submit(
+            () => (type === 'request' ? cancelRequest(id) : cancelSwap(id)),
+            text.done,
+            '/tilkynningar',
+          )
+        }
+      />
     )
   }
-
   return (
-    <div className="space-y-2">
-      <p className="text-center text-sm text-stone-600">Ertu viss um að þú viljir afturkalla?</p>
-      <div className="flex gap-3">
-        <button
-          type="button"
-          onClick={() => setConfirming(false)}
-          disabled={loading}
-          className="flex-1 rounded-xl border border-stone-200 py-3 text-sm text-stone-600 transition-colors hover:bg-stone-50 disabled:opacity-50"
-        >
-          Nei
-        </button>
-        <button
-          type="button"
-          onClick={handleCancel}
-          disabled={loading}
-          className="flex-1 rounded-xl bg-red-600 py-3 text-sm font-medium text-white transition-colors hover:bg-red-700 disabled:opacity-50"
-        >
-          Já, afturkalla
-        </button>
-      </div>
-    </div>
+    <button
+      type="button"
+      onClick={() => setConfirming(true)}
+      className="w-full rounded-xl border border-stone-300 py-3 text-sm font-medium text-stone-700 transition-colors hover:bg-stone-50"
+    >
+      {text.button}
+    </button>
   )
 }

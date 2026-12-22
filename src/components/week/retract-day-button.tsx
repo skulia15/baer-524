@@ -1,28 +1,47 @@
 'use client'
 
 import { retractRelease } from '@/actions/release'
-import { useRouter } from 'next/navigation'
-import { useTransition } from 'react'
+import { ConfirmButtons } from '@/components/forms/confirm-buttons'
+import { useSubmit } from '@/hooks/use-submit'
+import { formatDay } from '@/lib/dates'
+import { useState } from 'react'
 
-export function RetractDayButton({ dayReleaseId }: { dayReleaseId: string }) {
-  const router = useRouter()
-  const [pending, startTransition] = useTransition()
+interface RetractDayButtonProps {
+  dayReleaseId: string
+  date: string
+  /** Household whose pending request for this day would be cancelled */
+  requestedBy: string | undefined
+}
 
-  function handleClick() {
-    startTransition(async () => {
-      const res = await retractRelease([dayReleaseId])
-      if ('success' in res) router.refresh()
-    })
+export function RetractDayButton({ dayReleaseId, date, requestedBy }: RetractDayButtonProps) {
+  const { submit, submitting } = useSubmit()
+  const [confirming, setConfirming] = useState(false)
+
+  const retract = () =>
+    submit(() => retractRelease([dayReleaseId]), `${formatDay(date)} er ekki lengur laus`)
+
+  if (confirming) {
+    return (
+      <div className="order-last w-full py-2">
+        <ConfirmButtons
+          question={`${requestedBy} hefur óskað eftir þessum degi. Ef þú tekur hann til baka fellur öll beiðnin niður.`}
+          confirmLabel="Taka til baka"
+          busy={submitting}
+          onCancel={() => setConfirming(false)}
+          onConfirm={retract}
+        />
+      </div>
+    )
   }
-
   return (
     <button
       type="button"
-      onClick={handleClick}
-      disabled={pending}
-      className="text-xs text-stone-400 underline-offset-2 hover:text-stone-600 hover:underline disabled:opacity-50"
+      onClick={requestedBy ? () => setConfirming(true) : retract}
+      disabled={submitting}
+      aria-label={`Taka ${formatDay(date).toLowerCase()} til baka`}
+      className="min-h-11 rounded-lg px-2 text-sm font-medium text-green-700 underline underline-offset-2 disabled:opacity-50"
     >
-      {pending ? '…' : 'Afturkalla'}
+      {submitting ? 'Vistar…' : 'Taka til baka'}
     </button>
   )
 }

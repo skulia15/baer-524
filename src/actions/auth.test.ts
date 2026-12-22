@@ -21,14 +21,14 @@ describe('login', () => {
     const supabase = {
       auth: {
         signInWithPassword: vi.fn().mockResolvedValue({
-          error: { message: 'Invalid login credentials' },
+          error: { message: 'Invalid login credentials', code: 'invalid_credentials' },
         }),
       },
     }
     vi.mocked(createClient).mockResolvedValue(supabase as unknown as MockSupabase)
 
     const result = await login('test@example.com', 'wrongpassword')
-    expect(result).toEqual({ error: 'Invalid login credentials' })
+    expect(result).toEqual({ error: 'Rangt netfang eða lykilorð' })
   })
 
   it('returns success on successful login (client navigates)', async () => {
@@ -66,14 +66,17 @@ describe('setPassword', () => {
           error: null,
         }),
         updateUser: vi.fn().mockResolvedValue({
-          error: { message: 'Password too short' },
+          error: { message: 'x', code: 'same_password' },
         }),
       },
     }
     vi.mocked(createClient).mockResolvedValue(supabase as unknown as MockSupabase)
 
-    const result = await setPassword('short')
-    expect(result).toEqual({ error: 'Password too short' })
+    const result = await setPassword('long-enough')
+    expect(result).toEqual({
+      error: 'Nýja lykilorðið þarf að vera annað en það gamla',
+      signedIn: true,
+    })
   })
 })
 
@@ -82,7 +85,7 @@ describe('signupViaInvite', () => {
     vi.mocked(verifyInviteToken).mockResolvedValue(null)
 
     const result = await signupViaInvite('bad-token', 'Name', 'test@example.com', 'password')
-    expect(result).toEqual({ error: 'Ógildur eða útrunnin boðshlekkur' })
+    expect(result).toEqual({ error: 'Ógildur eða útrunninn boðshlekkur' })
   })
 
   it('cleans up the auth user and frees the invite if the profile insert fails', async () => {
@@ -98,7 +101,7 @@ describe('signupViaInvite', () => {
 
     const result = await signupViaInvite('valid-token', 'Name', 'test@example.com', 'password')
 
-    expect(result).toEqual({ error: 'Profile insert failed' })
+    expect(result).toEqual({ error: 'Eitthvað fór úrskeiðis. Reyndu aftur.' })
     expect(Object.values(db.authEmails)).not.toContain('test@example.com')
     expect(db.rows('invite')[0].used_at).toBeNull()
   })

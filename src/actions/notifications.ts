@@ -1,8 +1,10 @@
 'use server'
 
+import { dbError } from '@/lib/errors'
+import type { ActionResult } from '@/lib/result'
 import { createClient } from '@/lib/supabase/server'
 
-export async function markRead(notificationId: string) {
+export async function markRead(notificationId: string): Promise<ActionResult> {
   const supabase = await createClient()
   const {
     data: { user },
@@ -15,11 +17,11 @@ export async function markRead(notificationId: string) {
     .eq('id', notificationId)
     .eq('user_id', user.id)
 
-  if (error) return { error: error.message }
+  if (error) return dbError('markRead', error)
   return { success: true }
 }
 
-export async function markAllRead() {
+export async function markAllRead(): Promise<ActionResult> {
   const supabase = await createClient()
   const {
     data: { user },
@@ -32,6 +34,6 @@ export async function markAllRead() {
     .eq('user_id', user.id)
     .eq('read', false)
 
-  if (error) return { error: error.message }
+  if (error) return dbError('markRead', error)
   return { success: true }
 }

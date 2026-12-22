@@ -1,73 +1,44 @@
 import { logout } from '@/actions/auth'
-import { createClient } from '@/lib/supabase/server'
-import { ChevronLeft } from 'lucide-react'
-import Link from 'next/link'
-import { redirect } from 'next/navigation'
+import { PageHeader } from '@/components/ui/page-header'
+import { requireMember } from '@/lib/session'
+import type { Metadata } from 'next'
 import ChangePasswordForm from './change-password-form'
 import PhoneForm from './phone-form'
 
+export const metadata: Metadata = { title: 'Aðgangur' }
+
 export default async function AdgangurPage() {
-  const supabase = await createClient()
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
-  if (!user) redirect('/login')
+  const { profile } = await requireMember()
 
-  const { data: profile } = await supabase
-    .from('profile')
-    .select('*, household:household_id(*)')
-    .eq('id', user.id)
-    .single()
-
-  if (!profile) {
-    await supabase.auth.signOut()
-    redirect('/login')
-  }
-
-  const household = profile.household as { name: string } | null
+  const rows = [
+    ['Nafn', profile.name],
+    ['Netfang', profile.email],
+    ['Fjölskylda', profile.household.name],
+    ['Hlutverk', profile.role === 'head' ? 'Eigandi' : 'Fjölskyldumeðlimur'],
+  ]
 
   return (
     <div className="px-4 py-4">
-      <div className="mb-4 flex items-center gap-2">
-        <Link
-          href="/stillingar"
-          className="rounded-lg p-1 text-stone-500 transition-colors hover:bg-stone-100"
-        >
-          <ChevronLeft className="h-5 w-5" />
-        </Link>
-        <h1 className="font-semibold text-stone-900">Aðgangur</h1>
-      </div>
-      <div className="mb-6 space-y-2 rounded-xl border border-stone-200 p-4">
-        <p className="text-sm">
-          <span className="text-stone-400">Nafn:</span>{' '}
-          <span className="text-stone-800">{profile.name}</span>
-        </p>
-        <p className="text-sm">
-          <span className="text-stone-400">Netfang:</span>{' '}
-          <span className="text-stone-800">{profile.email}</span>
-        </p>
-        <p className="text-sm">
-          <span className="text-stone-400">Fjölskylda:</span>{' '}
-          <span className="text-stone-800">{household?.name ?? '—'}</span>
-        </p>
-        <p className="text-sm">
-          <span className="text-stone-400">Hlutverk:</span>{' '}
-          <span className="font-medium text-stone-800">
-            {profile.role === 'head' ? 'Eigandi' : 'Fjölskyldumeðlimur'}
-          </span>
-        </p>
-        <div className="text-sm">
-          <PhoneForm currentPhone={profile.phone} />
-        </div>
+      <PageHeader title="Aðgangur" back="/stillingar" />
+      <div className="mb-6 rounded-xl border border-stone-200 p-4 text-sm">
+        <dl className="space-y-2">
+          {rows.map(([label, value]) => (
+            <div key={label}>
+              <dt className="inline text-stone-600">{label}:</dt>{' '}
+              <dd className="inline wrap-anywhere text-stone-800">{value}</dd>
+            </div>
+          ))}
+        </dl>
+        <PhoneForm currentPhone={profile.phone} />
       </div>
       <div className="mb-6 rounded-xl border border-stone-200 p-4">
-        <h2 className="mb-3 text-sm font-medium text-stone-700">Breyta lykilorði</h2>
-        <ChangePasswordForm />
+        <h2 className="mb-3 font-medium text-stone-800">Breyta lykilorði</h2>
+        <ChangePasswordForm email={profile.email} />
       </div>
       <form action={logout}>
         <button
           type="submit"
-          className="w-full rounded-xl border border-red-200 py-3 text-sm font-medium text-red-600 transition-colors hover:bg-red-50"
+          className="min-h-11 w-full rounded-xl border border-red-200 py-3 text-sm font-medium text-red-700 transition-colors hover:bg-red-50"
         >
           Skrá út
         </button>

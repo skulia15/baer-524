@@ -42,6 +42,13 @@ describe('GET /api/ical/[householdId]', () => {
     expect(body).not.toContain('DTSTART;VALUE=DATE:20260319') // C's week 12
   })
 
+  it('answers 503 on a database error, so calendar apps keep their copy', async () => {
+    const db = useDb(world(null))
+    db.failures['week_allocation.select'] = 'timeout'
+
+    expect((await get(HH.A, feedToken(HH.A))).status).toBe(503)
+  })
+
   it('rejects a token made for another household', async () => {
     useDb(world(null))
 

@@ -1,12 +1,14 @@
 'use server'
 
 import { isAdmin } from '@/lib/admin'
-import { sendEmail } from '@/lib/email'
+import { EMAIL_ERROR, MIN_PASSWORD, PASSWORD_ERROR, isEmail } from '@/lib/credentials'
+import { deliverEmail, escapeHtml } from '@/lib/email'
+import { authError, dbError } from '@/lib/errors'
+import { PHONE_ERROR, normalizePhone } from '@/lib/phone'
+import type { ActionResult } from '@/lib/result'
 import { createClient } from '@/lib/supabase/server'
 import { createServiceClient } from '@/lib/supabase/service'
 import type { Household, Profile } from '@/types/db'
-
-type Result = { success: true } | { error: string }
 
 async function verifyAdmin(): Promise<{ userId: string } | { error: string }> {
   const supabase = await createClient()
@@ -37,7 +39,7 @@ export async function adminListUsers(): Promise<
     .select('*, household:household_id(id, name, color)')
     .order('name')
 
-  if (error) return { error: error.message }
+  if (error) return dbError('admin', error)
   return { data: (data ?? []) as ProfileWithHousehold[] }
 }
 
@@ -47,62 +49,73 @@ export async function adminCreateUser(
   password: string,
   householdId: string,
   role: 'head' | 'member',
-): Promise<Result> {
+): Promise<ActionResult> {
   const check = await verifyAdmin()
   if ('error' in check) return check
+  const address = email.trim().toLowerCase()
+  if (!name.trim()) return { error: 'Nafn vantar' }
+  if (!isEmail(address)) return { error: EMAIL_ERROR }
+  if (password.length < MIN_PASSWORD) return { error: PASSWORD_ERROR }
 
   const service = createServiceClient()
 
   const { data: authData, error: authErr } = await service.auth.admin.createUser({
-    email,
+    email: address,
     password,
     email_confirm: true,
   })
-  if (authErr) return { error: authErr.message }
+  if (authErr) return authError(authErr)
 
   const { error: profileErr } = await service.from('profile').insert({
     id: authData.user.id,
-    email,
-    name,
+    email: address,
+    name: name.trim(),
     household_id: householdId,
     role,
   })
 
   if (profileErr) {
     await service.auth.admin.deleteUser(authData.user.id)
-    return { error: profileErr.message }
+    return dbError('adminCreateUser', profileErr)
   }
 
   return { success: true }
 }
 
-export async function adminUpdateEmail(userId: string, email: string): Promise<Result> {
+export async function adminUpdateEmail(userId: string, email: string): Promise<ActionResult> {
   const check = await verifyAdmin()
   if ('error' in check) return check
+  const address = email.trim().toLowerCase()
+  if (!isEmail(address)) return { error: EMAIL_ERROR }
 
   const service = createServiceClient()
 
-  const { error: authErr } = await service.auth.admin.updateUserById(userId, { email })
-  if (authErr) return { error: authErr.message }
-
-  const { error: profileErr } = await service.from('profile').update({ email }).eq('id', userId)
-  if (profileErr) return { error: profileErr.message }
+  // A database trigger copies the new email to the profile
+  const { error: authErr } = await service.auth.admin.updateUserById(userId, {
+    email: address,
+    email_confirm: true,
+  })
+  if (authErr) return authError(authErr)
 
   return { success: true }
 }
 
-export async function adminUpdatePassword(userId: string, password: string): Promise<Result> {
+export async function adminUpdatePassword(userId: string, password: string): Promise<ActionResult> {
   const check = await verifyAdmin()
   if ('error' in check) return check
+  if (password.length < MIN_PASSWORD) return { error: PASSWORD_ERROR }
 
   const service = createServiceClient()
   const { error } = await service.auth.admin.updateUserById(userId, { password })
-  if (error) return { error: error.message }
+  if (error) return authError(error)
 
   return { success: true }
 }
 
-export async function adminUpdateHousehold(userId: string, householdId: string): Promise<Result> {
+export async function adminUpdateHousehold(
+  userId: string,
+  householdId: string,
+): Promise<ActionResult> {
   const check = await verifyAdmin()
   if ('error' in check) return check
 
@@ -111,29 +124,26 @@ export async function adminUpdateHousehold(userId: string, householdId: string):
     .from('profile')
     .update({ household_id: householdId })
     .eq('id', userId)
-  if (error) return { error: error.message }
+  if (error) return dbError('admin', error)
 
   return { success: true }
 }
 
-export async function adminUpdatePhone(userId: string, phone: string): Promise<Result> {
+export async function adminUpdatePhone(userId: string, phone: string): Promise<ActionResult> {
   const check = await verifyAdmin()
   if ('error' in check) return check
 
-  const digits = phone.replace(/\D/g, '')
-  if (digits && digits.length !== 7) return { error: 'Símanúmer verður að vera 7 tölustafir' }
+  const digits = normalizePhone(phone)
+  if (digits === undefined) return { error: PHONE_ERROR }
 
   const service = createServiceClient()
-  const { error } = await service
-    .from('profile')
-    .update({ phone: digits || null })
-    .eq('id', userId)
-  if (error) return { error: error.message }
+  const { error } = await service.from('profile').update({ phone: digits }).eq('id', userId)
+  if (error) return dbError('admin', error)
 
   return { success: true }
 }
 
-export async function adminSendTestEmail(): Promise<Result> {
+export async function adminSendTestEmail(): Promise<ActionResult> {
   const check = await verifyAdmin()
   if ('error' in check) return check
 
@@ -146,27 +156,28 @@ export async function adminSendTestEmail(): Promise<Result> {
 
   if (!profile) return { error: 'Notandi ekki fundinn' }
 
-  await sendEmail(
+  return deliverEmail(
     profile.email,
     'Resend prófun — Bær 524',
-    `<p>Hæ ${profile.name},</p><p>Þetta er prófunarpóstur frá Bær 524. Resend virkar rétt!</p>`,
+    `<p>Hæ ${escapeHtml(profile.name)},</p><p>Þetta er prófunarpóstur frá Bær 524. Resend virkar rétt!</p>`,
   )
-
-  return { success: true }
 }
 
-export async function adminUpdateRole(userId: string, role: 'head' | 'member'): Promise<Result> {
+export async function adminUpdateRole(
+  userId: string,
+  role: 'head' | 'member',
+): Promise<ActionResult> {
   const check = await verifyAdmin()
   if ('error' in check) return check
 
   const service = createServiceClient()
   const { error } = await service.from('profile').update({ role }).eq('id', userId)
-  if (error) return { error: error.message }
+  if (error) return dbError('admin', error)
 
   return { success: true }
 }
 
-export async function adminDeleteUser(userId: string): Promise<Result> {
+export async function adminDeleteUser(userId: string): Promise<ActionResult> {
   const check = await verifyAdmin()
   if ('error' in check) return check
 
@@ -174,7 +185,7 @@ export async function adminDeleteUser(userId: string): Promise<Result> {
 
   const service = createServiceClient()
   const { error } = await service.auth.admin.deleteUser(userId)
-  if (error) return { error: error.message }
+  if (error) return dbError('adminDeleteUser', error)
 
   return { success: true }
 }

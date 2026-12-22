@@ -1,15 +1,10 @@
-import { redirect } from 'next/navigation'
-import { createClient } from '@/lib/supabase/server'
 import { Banner } from '@/components/ui/banner'
-import { BottomTabsWrapper } from '@/components/ui/bottom-tabs-wrapper'
 import { BannerProviderClient } from '@/components/ui/banner-provider'
+import { BottomTabsWrapper } from '@/components/ui/bottom-tabs-wrapper'
+import { requireMember } from '@/lib/session'
 
 export default async function AppLayout({ children }: { children: React.ReactNode }) {
-  const supabase = await createClient()
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
-  if (!user) redirect('/login')
+  await requireMember()
 
   return (
     <BannerProviderClient>

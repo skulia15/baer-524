@@ -1,38 +1,31 @@
 'use server'
 
-import { areDaysInWeek, weekDates } from '@/lib/dates'
-import { notificationEmailHtml, sendEmail } from '@/lib/email'
-import { createClient } from '@/lib/supabase/server'
+import { getActor } from '@/lib/actor'
+import { areDaysInWeek, today } from '@/lib/dates'
+import { dbError } from '@/lib/errors'
+import { type Cancelled, creator, headsOf, notify, notifyCancelled } from '@/lib/notify'
+import type { ActionResult } from '@/lib/result'
 import { createServiceClient } from '@/lib/supabase/service'
 
-function emailHtml(swapId: string, message: string, senderMessage?: string | null) {
-  return notificationEmailHtml(message, `/tilkynningar/skipti/${swapId}`, senderMessage)
-}
+const PENDING = ['pending_own_head', 'pending_other_head']
+const NOT_PENDING = 'Tillaga er ekki í bíðstöðu'
 
 export async function createSwap(
   allocationAId: string,
-  daysA: string[],
+  selectedA: string[],
   allocationBId: string,
-  daysB: string[],
+  selectedB: string[],
   senderMessage?: string,
-) {
-  const supabase = await createClient()
-
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
-  if (!user) return { error: 'Ekki innskráður' }
-
-  const { data: profile } = await supabase
-    .from('profile')
-    .select('role, household_id')
-    .eq('id', user.id)
-    .single()
-  if (!profile) return { error: 'Prófíll ekki fundinn' }
+): Promise<ActionResult> {
+  const actor = await getActor()
+  if ('error' in actor) return actor
+  const { supabase, user, profile } = actor
+  const daysA = [...new Set(selectedA)].sort()
+  const daysB = [...new Set(selectedB)].sort()
 
   const { data: allocationA } = await supabase
     .from('week_allocation')
-    .select('year_id, household_id, week_number, week_start')
+    .select('year_id, household_id, week_number, week_start, type')
     .eq('id', allocationAId)
     .single()
   if (!allocationA) return { error: 'Vika A ekki fundin' }
@@ -40,12 +33,16 @@ export async function createSwap(
 
   const { data: allocationB } = await supabase
     .from('week_allocation')
-    .select('household_id, week_number, week_start')
+    .select('household_id, week_number, week_start, type')
     .eq('id', allocationBId)
     .single()
   if (!allocationB) return { error: 'Vika B ekki fundin' }
   if (!allocationB.household_id || allocationB.household_id === profile.household_id) {
     return { error: 'Veldu viku annarrar fjölskyldu' }
+  }
+
+  if (allocationA.type !== 'household' || allocationB.type !== 'household') {
+    return { error: 'Ekki er hægt að skipta á sameiginlegum vikum' }
   }
 
   if (
@@ -54,10 +51,22 @@ export async function createSwap(
   ) {
     return { error: 'Dagar verða að vera innan viðkomandi viku' }
   }
+  if (daysA[0] < today() || daysB[0] < today()) {
+    return { error: 'Ekki er hægt að skipta á liðnum dögum' }
+  }
+
+  const { data: claimed } = await supabase
+    .from('day_release')
+    .select('week_allocation_id, date')
+    .in('week_allocation_id', [allocationAId, allocationBId])
+    .eq('status', 'claimed')
+  if (
+    claimed?.some((c) => (c.week_allocation_id === allocationAId ? daysA : daysB).includes(c.date))
+  ) {
+    return { error: 'Einn eða fleiri dagar eru þegar teknir' }
+  }
 
   const isHead = profile.role === 'head'
-  const status = isHead ? 'pending_other_head' : 'pending_own_head'
-
   const { data: swap, error } = await createServiceClient()
     .from('swap_proposal')
     .insert({
@@ -68,246 +77,100 @@ export async function createSwap(
       household_b_id: allocationB.household_id,
       allocation_b_id: allocationBId,
       days_b: daysB,
-      status,
+      status: isHead ? 'pending_other_head' : 'pending_own_head',
       created_by: user.id,
-      sender_message: senderMessage ?? null,
+      sender_message: senderMessage?.trim() || null,
     })
     .select()
     .single()
-  if (error) return { error: error.message }
+  if (error) return dbError('createSwap', error)
 
+  const reference = { type: 'swap_proposal' as const, id: swap.id }
   if (isHead) {
-    const { data: otherHead } = await supabase
-      .from('profile')
-      .select('id, email')
-      .eq('household_id', allocationB.household_id)
-      .eq('role', 'head')
-      .single()
-
-    if (otherHead) {
-      const message = `Skiptatillaga fyrir viku ${allocationA.week_number} / ${allocationB.week_number}`
-      await createServiceClient()
-        .from('notification')
-        .insert({
-          user_id: otherHead.id,
-          type: 'swap_received' as const,
-          reference_id: swap.id,
-          reference_type: 'swap_proposal',
-          message,
-          read: false,
-        })
-      void sendEmail(
-        otherHead.email,
-        'Skiptatillaga móttekin',
-        emailHtml(swap.id, message, senderMessage),
-      )
-    }
+    await notify(await headsOf(allocationB.household_id), {
+      type: 'swap_received',
+      message: `Skiptatillaga fyrir viku ${allocationA.week_number} / ${allocationB.week_number}`,
+      reference,
+      email: { subject: 'Skiptatillaga móttekin', note: senderMessage },
+    })
   } else {
-    const { data: ownHead } = await supabase
-      .from('profile')
-      .select('id, email')
-      .eq('household_id', profile.household_id)
-      .eq('role', 'head')
-      .single()
-
-    if (ownHead) {
-      const message = 'Fjölskyldumeðlimur sendi skiptatillögu – bíður samþykkis'
-      await createServiceClient()
-        .from('notification')
-        .insert({
-          user_id: ownHead.id,
-          type: 'member_action_pending' as const,
-          reference_id: swap.id,
-          reference_type: 'swap_proposal',
-          message,
-          read: false,
-        })
-      void sendEmail(
-        ownHead.email,
-        'Fjölskyldumeðlimur bíður samþykkis',
-        emailHtml(swap.id, message, senderMessage),
-      )
-    }
+    await notify(await headsOf(profile.household_id), {
+      type: 'member_action_pending',
+      message: 'Fjölskyldumeðlimur sendi skiptatillögu – bíður samþykkis',
+      reference,
+      email: { subject: 'Fjölskyldumeðlimur bíður samþykkis', note: senderMessage },
+    })
   }
 
   return { success: true }
 }
 
-export async function approveSwap(swapId: string) {
-  const supabase = await createClient()
-
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
-  if (!user) return { error: 'Ekki innskráður' }
-
-  const { data: profile } = await supabase
-    .from('profile')
-    .select('role, household_id')
-    .eq('id', user.id)
-    .single()
-  if (!profile || profile.role !== 'head') return { error: 'Aðeins eigendur geta samþykkt' }
+export async function approveSwap(swapId: string): Promise<ActionResult> {
+  const actor = await getActor()
+  if ('error' in actor) return actor
+  const { supabase, profile } = actor
+  if (profile.role !== 'head') return { error: 'Aðeins eigendur geta samþykkt' }
 
   const { data: swap } = await supabase.from('swap_proposal').select('*').eq('id', swapId).single()
   if (!swap) return { error: 'Skiptatillaga ekki fundin' }
+  const reference = { type: 'swap_proposal' as const, id: swapId }
 
   if (swap.status === 'pending_own_head') {
     if (profile.household_id !== swap.household_a_id) {
       return { error: 'Þú getur ekki samþykkt þessa tillögu' }
     }
-
-    await createServiceClient()
+    const { data: moved, error } = await createServiceClient()
       .from('swap_proposal')
       .update({ status: 'pending_other_head' })
       .eq('id', swapId)
+      .eq('status', 'pending_own_head')
+      .select('id')
+    if (error) return dbError('approveSwap', error)
+    if (!moved?.length) return { error: NOT_PENDING }
 
-    const { data: otherHead } = await supabase
-      .from('profile')
-      .select('id, email')
-      .eq('household_id', swap.household_b_id)
-      .eq('role', 'head')
-      .single()
-
-    if (otherHead) {
-      const message = 'Skiptatillaga bíður samþykkis þíns'
-      await createServiceClient()
-        .from('notification')
-        .insert({
-          user_id: otherHead.id,
-          type: 'swap_received' as const,
-          reference_id: swapId,
-          reference_type: 'swap_proposal',
-          message,
-          read: false,
-        })
-      void sendEmail(
-        otherHead.email,
-        'Skiptatillaga bíður samþykkis þíns',
-        emailHtml(swapId, message),
-      )
-    }
-
+    const message = 'Skiptatillaga bíður samþykkis þíns'
+    await notify(await headsOf(swap.household_b_id), {
+      type: 'swap_received',
+      message,
+      reference,
+      email: { subject: message, note: swap.sender_message },
+    })
     return { success: true }
   }
 
-  if (swap.status === 'pending_other_head') {
-    if (profile.household_id !== swap.household_b_id) {
-      return { error: 'Þú getur ekki samþykkt þessa tillögu' }
+  if (swap.status !== 'pending_other_head') return { error: NOT_PENDING }
+
+  const { data: result, error } = await createServiceClient().rpc('approve_swap', {
+    p_swap: swapId,
+    p_household: profile.household_id,
+  })
+  if (error) return dbError('approveSwap', error)
+  if (result.status !== 'ok') {
+    const messages: Record<string, string> = {
+      not_pending: NOT_PENDING,
+      not_yours: 'Þú getur ekki samþykkt þessa tillögu',
+      week_moved: 'Önnur vikan hefur skipt um eiganda. Þú getur hafnað tillögunni.',
+      past: 'Dagarnir eru liðnir. Þú getur hafnað tillögunni.',
+      taken: 'Einn eða fleiri dagar eru þegar teknir. Þú getur hafnað tillögunni.',
     }
-
-    const { data: allocA } = await supabase
-      .from('week_allocation')
-      .select('household_id, week_start')
-      .eq('id', swap.allocation_a_id)
-      .single()
-    const { data: allocB } = await supabase
-      .from('week_allocation')
-      .select('household_id, week_start')
-      .eq('id', swap.allocation_b_id)
-      .single()
-
-    if (!allocA || !allocB) return { error: 'Vikur ekki fundnar' }
-
-    const daysA: string[] = swap.days_a
-    const daysB: string[] = swap.days_b
-
-    const [{ data: takenA }, { data: takenB }] = await Promise.all([
-      supabase
-        .from('day_release')
-        .select('id')
-        .eq('week_allocation_id', swap.allocation_a_id)
-        .eq('status', 'claimed')
-        .in('date', daysA),
-      supabase
-        .from('day_release')
-        .select('id')
-        .eq('week_allocation_id', swap.allocation_b_id)
-        .eq('status', 'claimed')
-        .in('date', daysB),
-    ])
-    if (takenA?.length || takenB?.length) {
-      return { error: 'Einn eða fleiri dagar eru þegar teknir' }
-    }
-    const isFullWeek = (days: string[], weekStart: string) =>
-      weekDates(weekStart).every((d) => days.includes(d))
-
-    if (isFullWeek(daysA, allocA.week_start) && isFullWeek(daysB, allocB.week_start)) {
-      // Whole weeks traded: move ownership so the calendar shows the new owner
-      await createServiceClient()
-        .from('week_allocation')
-        .update({ household_id: allocB.household_id })
-        .eq('id', swap.allocation_a_id)
-
-      await createServiceClient()
-        .from('week_allocation')
-        .update({ household_id: allocA.household_id })
-        .eq('id', swap.allocation_b_id)
-    } else {
-      // Partial: each side's chosen days are claimed by the other household
-      const claim = (allocationId: string, days: string[], householdId: string) =>
-        days.map((date) => ({
-          week_allocation_id: allocationId,
-          date,
-          status: 'claimed' as const,
-          claimed_by_household_id: householdId,
-        }))
-      const { error: claimErr } = await createServiceClient()
-        .from('day_release')
-        .upsert(
-          [
-            ...claim(swap.allocation_a_id, daysA, swap.household_b_id),
-            ...claim(swap.allocation_b_id, daysB, swap.household_a_id),
-          ],
-          { onConflict: 'week_allocation_id,date' },
-        )
-      if (claimErr) return { error: claimErr.message }
-    }
-
-    await createServiceClient()
-      .from('swap_proposal')
-      .update({ status: 'approved', resolved_at: new Date().toISOString() })
-      .eq('id', swapId)
-
-    const message = 'Skiptatillaga þín var samþykkt'
-    await createServiceClient()
-      .from('notification')
-      .insert({
-        user_id: swap.created_by,
-        type: 'swap_resolved' as const,
-        reference_id: swapId,
-        reference_type: 'swap_proposal',
-        message,
-        read: false,
-      })
-
-    const { data: creator } = await supabase
-      .from('profile')
-      .select('email')
-      .eq('id', swap.created_by)
-      .single()
-    if (creator)
-      void sendEmail(creator.email, 'Skiptatillaga þín samþykkt', emailHtml(swapId, message))
-
-    return { success: true }
+    return { error: messages[result.status] }
   }
 
-  return { error: 'Tillaga er ekki í bíðstöðu' }
+  await notifyCancelled(result.cancelled as Cancelled, 'dagarnir skiptu um hendur')
+  await notify(await creator(swap.created_by), {
+    type: 'swap_resolved',
+    message: 'Skiptatillaga þín var samþykkt',
+    reference,
+    email: { subject: 'Skiptatillaga þín samþykkt' },
+  })
+  return { success: true }
 }
 
-export async function declineSwap(swapId: string, reason?: string) {
-  const supabase = await createClient()
-
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
-  if (!user) return { error: 'Ekki innskráður' }
-
-  const { data: profile } = await supabase
-    .from('profile')
-    .select('role, household_id')
-    .eq('id', user.id)
-    .single()
-  if (!profile || profile.role !== 'head') return { error: 'Aðeins eigendur geta hafnað' }
+export async function declineSwap(swapId: string, reason?: string): Promise<ActionResult> {
+  const actor = await getActor()
+  if ('error' in actor) return actor
+  const { supabase, profile } = actor
+  if (profile.role !== 'head') return { error: 'Aðeins eigendur geta hafnað' }
 
   const { data: swap } = await supabase
     .from('swap_proposal')
@@ -323,64 +186,40 @@ export async function declineSwap(swapId: string, reason?: string) {
     return { error: 'Þú getur ekki hafnað þessari tillögu' }
   }
 
-  const { data: declined, error: declineErr } = await createServiceClient()
+  const { data: declined, error } = await createServiceClient()
     .from('swap_proposal')
     .update({
       status: 'declined',
-      decline_reason: reason ?? null,
+      decline_reason: reason?.trim() || null,
       resolved_at: new Date().toISOString(),
     })
     .eq('id', swapId)
-    .in('status', ['pending_own_head', 'pending_other_head'])
+    .in('status', PENDING)
     .select('id')
-  if (declineErr) return { error: declineErr.message }
-  if (!declined?.length) return { error: 'Tillaga er ekki í bíðstöðu' }
+  if (error) return dbError('declineSwap', error)
+  if (!declined?.length) return { error: NOT_PENDING }
 
-  const declineMessage = reason ? `Skiptatillögu hafnað: ${reason}` : 'Skiptatillögu hafnað'
-  await createServiceClient()
-    .from('notification')
-    .insert({
-      user_id: swap.created_by,
-      type: 'swap_resolved' as const,
-      reference_id: swapId,
-      reference_type: 'swap_proposal',
-      message: declineMessage,
-      read: false,
-    })
-
-  const { data: creator } = await supabase
-    .from('profile')
-    .select('email')
-    .eq('id', swap.created_by)
-    .single()
-  if (creator)
-    void sendEmail(creator.email, 'Skiptatillögu hafnað', emailHtml(swapId, declineMessage))
-
+  await notify(await creator(swap.created_by), {
+    type: 'swap_resolved',
+    message: reason ? `Skiptatillögu hafnað: ${reason}` : 'Skiptatillögu hafnað',
+    reference: { type: 'swap_proposal', id: swapId },
+    email: { subject: 'Skiptatillögu hafnað' },
+  })
   return { success: true }
 }
 
-export async function cancelSwap(swapId: string) {
-  const supabase = await createClient()
+export async function cancelSwap(swapId: string): Promise<ActionResult> {
+  const actor = await getActor()
+  if ('error' in actor) return actor
 
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
-  if (!user) return { error: 'Ekki innskráður' }
-
-  const { data: profile } = await supabase
-    .from('profile')
-    .select('household_id')
-    .eq('id', user.id)
-    .single()
-  if (!profile) return { error: 'Prófíll ekki fundinn' }
-
-  const { error } = await createServiceClient()
+  const { data: cancelled, error } = await createServiceClient()
     .from('swap_proposal')
     .update({ status: 'cancelled', resolved_at: new Date().toISOString() })
     .eq('id', swapId)
-    .eq('household_a_id', profile.household_id)
-    .in('status', ['pending_own_head', 'pending_other_head'])
-
-  if (error) return { error: error.message }
+    .eq('household_a_id', actor.profile.household_id)
+    .in('status', PENDING)
+    .select('id')
+  if (error) return dbError('cancelSwap', error)
+  if (!cancelled?.length) return { error: NOT_PENDING }
   return { success: true }
 }

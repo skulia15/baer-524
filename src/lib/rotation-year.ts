@@ -1,3 +1,5 @@
+import { today } from './dates'
+
 // A rotation year's weeks start on its first Thursday (see generateThursdayWeeks),
 // so early-January days before that Thursday still belong to the previous year.
 
@@ -13,11 +15,9 @@ export function rotationYear(date: string): number {
   return date < firstThursday(year) ? year - 1 : year
 }
 
-const todayIso = () => new Date().toISOString().slice(0, 10) // Iceland is UTC year-round
-
 /** Year from an `?ar=` search param, falling back to the rotation year containing today */
-export function yearFromParam(ar: string | null | undefined, today = todayIso()): number {
-  return ar && /^\d{4}$/.test(ar) ? Number(ar) : rotationYear(today)
+export function yearFromParam(ar: string | null | undefined, date = today()): number {
+  return ar && /^\d{4}$/.test(ar) ? Number(ar) : rotationYear(date)
 }
 
 /** Link to a week page (or one of its sub-pages) in a given rotation year */

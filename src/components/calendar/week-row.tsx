@@ -1,119 +1,88 @@
-'use client'
-
+import { plural } from '@/lib/booking-text'
+import { type CalendarWeek, SHARED_WEEK_NAMES } from '@/lib/calendar'
 import { getHouseholdFadedStyle, getHouseholdSharedStyle, getHouseholdStyle } from '@/lib/colors'
 import { formatWeekRange } from '@/lib/dates'
 import { weekHref } from '@/lib/rotation-year'
-import type { DayRelease, Household, WeekAllocation } from '@/types/db'
+import type { DayRelease, Household } from '@/types/db'
 import Link from 'next/link'
+import type { CSSProperties } from 'react'
 
 interface WeekRowProps {
-  allocation: WeekAllocation
+  week: CalendarWeek
   household: Household | null
   releases: DayRelease[]
   isOwn: boolean
-  isPast: boolean
-  isCurrentWeek: boolean
-  swappedFrom?: Household | null
-  claimedByHousehold?: Household | null
-  year: number
+  today: string
+  swappedFrom: Household | null
+  households: Map<string, Household>
 }
 
-function darkenColor(hex: string): string {
-  const num = Number.parseInt(hex.replace('#', ''), 16)
-  const r = Math.max(0, (num >> 16) - 40)
-  const g = Math.max(0, ((num >> 8) & 0xff) - 40)
-  const b = Math.max(0, (num & 0xff) - 40)
-  return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`
-}
+const DARK_TEXT = '#1c1917'
 
 export function WeekRow({
-  allocation,
+  week,
   household,
   releases,
   isOwn,
-  isPast,
-  isCurrentWeek,
-  swappedFrom = null,
-  claimedByHousehold = null,
-  year,
+  today,
+  swappedFrom,
+  households,
 }: WeekRowProps) {
-  const availableCount = releases.filter((r) => r.status === 'released').length
-  const claimedCount = releases.filter((r) => r.status === 'claimed').length
-  const isFullyReleased = availableCount === 7
-  const isPartiallyReleased = availableCount > 0 && availableCount < 7
-  const hasAvailable = availableCount > 0
-  const isShared = allocation.type !== 'household'
+  const isShared = week.type !== 'household'
+  const free = releases.filter((r) => r.status === 'released' && r.date >= today)
+  const taken = releases.filter((r) => r.status === 'claimed')
+  const takenBy = [...new Set(taken.map((r) => r.claimed_by_household_id))]
+  const takenByName = takenBy.length === 1 ? households.get(takenBy[0] ?? '')?.name : undefined
 
-  const sharedLabel = allocation.type === 'shared_verslunarmannahelgi' ? 'Versló vika' : 'Vinnuvika'
+  const badges: string[] = []
+  if (!isShared && free.length > 0) {
+    badges.push(free.length === 7 ? 'Laust' : plural(free.length, 'laus dagur', 'lausir dagar'))
+  }
+  if (!isShared && taken.length > 0) {
+    const what =
+      taken.length === 7 ? 'Frátekið' : plural(taken.length, 'frátekinn dagur', 'fráteknir dagar')
+    badges.push(takenByName ? `${what} – ${takenByName}` : what)
+  }
 
-  const barStyle = isShared
-    ? household
-      ? getHouseholdSharedStyle(household.color)
-      : {
-          background:
-            'repeating-linear-gradient(-45deg, rgba(156,163,175,0.18), rgba(156,163,175,0.18) 10px, rgba(156,163,175,0.06) 10px, rgba(156,163,175,0.06) 14px)',
-          backgroundColor: '#ffffff',
-          color: '#1c1917',
-        }
-    : isOwn && isFullyReleased && household
-      ? getHouseholdFadedStyle(household.color)
-      : !isOwn && hasAvailable && household
-        ? getHouseholdFadedStyle(household.color)
-        : household
-          ? getHouseholdStyle(household.color)
-          : { backgroundColor: '#9ca3af', color: '#ffffff' }
-
-  const label = isShared
-    ? household
-      ? `${household.name} — ${sharedLabel}`
-      : sharedLabel
-    : (household?.name ?? '—')
+  const color = household?.color ?? '#9ca3af'
+  let style: CSSProperties = getHouseholdStyle(color)
+  if (isShared) style = getHouseholdSharedStyle(color)
+  else if (free.length > 0) style = { ...getHouseholdFadedStyle(color), color: DARK_TEXT }
 
   return (
-    <Link href={weekHref(year, allocation.week_number)}>
-      <div
-        id={`week-${allocation.week_number}`}
-        className={`mb-1 cursor-pointer ${isPast ? 'opacity-50' : ''}`}
-      >
-        <div
-          className={`relative rounded-lg px-3 py-2.5 ${isCurrentWeek ? 'ring-2 ring-stone-800 ring-offset-1' : ''}`}
-          style={barStyle}
-        >
-          {isOwn && !isShared && (
-            <div
-              className="absolute bottom-0 left-0 top-0 w-1 rounded-l-lg"
-              style={{ backgroundColor: household ? darkenColor(household.color) : '#000' }}
-            />
-          )}
-          <div className="flex items-center justify-between pl-2">
-            <div>
-              <div className="text-xs font-semibold">
-                V.{allocation.week_number}{' '}
-                {formatWeekRange(allocation.week_start, allocation.week_end)}
-              </div>
-              <div className="text-xs opacity-80">{label}</div>
-              {swappedFrom && !isShared && (
-                <div className="text-[10px] opacity-60 mt-0.5">↔ Skipti frá {swappedFrom.name}</div>
-              )}
-            </div>
-            {(isFullyReleased || isPartiallyReleased) && !isShared && isOwn && (
-              <span className="ml-2 rounded-md bg-white/25 px-1.5 py-0.5 text-[10px] font-semibold">
-                {isFullyReleased ? 'Laust' : `${availableCount}d laust`}
-              </span>
-            )}
-            {hasAvailable && !isShared && !isOwn && (
-              <span className="ml-2 rounded-md bg-white/30 px-1.5 py-0.5 text-[10px] font-semibold">
-                {availableCount === 7 ? 'Laust' : `${availableCount}d laust`}
-              </span>
-            )}
-            {claimedCount > 0 && !isShared && !isOwn && !hasAvailable && (
-              <span className="ml-2 rounded-md bg-white/25 px-1.5 py-0.5 text-[10px] font-semibold">
-                {claimedByHousehold ? `Tekið – ${claimedByHousehold.name}` : 'Tekið'}
-              </span>
-            )}
-          </div>
-        </div>
-      </div>
+    <Link
+      href={weekHref(week.year, week.week_number)}
+      className={`mb-1 flex min-h-12 items-center justify-between gap-2 rounded-lg px-3 py-2 ${
+        week.week_start <= today && today <= week.week_end
+          ? 'ring-2 ring-stone-800 ring-offset-1'
+          : ''
+      }`}
+      style={style}
+    >
+      <span>
+        <span className="block text-sm font-semibold">
+          {[
+            household?.name ?? (isShared ? null : '—'),
+            isShared && SHARED_WEEK_NAMES[week.type],
+            isOwn && 'þín vika',
+          ]
+            .filter(Boolean)
+            .join(' · ')}
+        </span>
+        <span className="block text-xs">
+          V.{week.week_number} · {formatWeekRange(week.week_start, week.week_end)}
+        </span>
+        {swappedFrom && <span className="block text-xs">↔ Skipti frá: {swappedFrom.name}</span>}
+      </span>
+      {badges.length > 0 && (
+        <span className="flex flex-col items-end gap-1 text-xs font-semibold text-stone-900">
+          {badges.map((b) => (
+            <span key={b} className="rounded-md bg-white/90 px-1.5 py-0.5 text-right">
+              {b}
+            </span>
+          ))}
+        </span>
+      )}
     </Link>
   )
 }

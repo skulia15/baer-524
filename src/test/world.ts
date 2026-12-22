@@ -1,4 +1,8 @@
+import { vi } from 'vitest'
 import { FakeDb } from './fake-supabase'
+
+// The weeks below are in March 2026, and past days cannot be booked
+const NOW = new Date('2026-03-01T12:00:00Z')
 
 // A small house: households A, B, C, each with a head; A also has a member.
 // Weeks (Thu–Wed, 2026): 10 → A, 11 → B, 12 → C
@@ -33,6 +37,7 @@ export const WEEK11_DAYS = [
 ]
 
 export function world(asUser: string | null = USER.headA) {
+  vi.useFakeTimers({ toFake: ['Date'], now: NOW })
   const db = new FakeDb({
     house: [{ id: 'house-1', name: 'Bær' }],
     household: [

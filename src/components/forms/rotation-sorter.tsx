@@ -2,11 +2,13 @@
 
 import type { Household } from '@/types/db'
 import {
+  type Announcements,
   DndContext,
   type DragEndEvent,
   KeyboardSensor,
   MouseSensor,
   TouchSensor,
+  type UniqueIdentifier,
   closestCenter,
   useSensor,
   useSensors,
@@ -30,6 +32,7 @@ interface RotationSorterProps {
 function SortableItem({ household, index }: { household: Household; index: number }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: household.id,
+    attributes: { roleDescription: 'raðanlegt atriði' },
   })
 
   const style = {
@@ -50,7 +53,7 @@ function SortableItem({ household, index }: { household: Household; index: numbe
         isDragging ? 'relative z-10 border-green-600 shadow-lg' : 'border-stone-200 shadow-sm'
       }`}
     >
-      <GripVertical className="h-5 w-5 shrink-0 text-stone-400" />
+      <GripVertical className="h-5 w-5 shrink-0 text-stone-500" aria-hidden="true" />
       <span
         className="h-4 w-4 flex-shrink-0 rounded-full"
         style={{ backgroundColor: household.color }}
@@ -84,8 +87,30 @@ export function RotationSorter({ households, order, onChange }: RotationSorterPr
     }
   }
 
+  const name = (id: UniqueIdentifier) => households.find((h) => h.id === id)?.name ?? ''
+  const place = (id: UniqueIdentifier) => `sæti ${order.indexOf(id as string) + 1}`
+  const announcements: Announcements = {
+    onDragStart: ({ active }) => `${name(active.id)}: byrjað að færa, ${place(active.id)}.`,
+    onDragOver: ({ active, over }) =>
+      over ? `${name(active.id)}: yfir ${place(over.id)}.` : undefined,
+    onDragEnd: ({ active, over }) => `${name(active.id)}: nú í ${place(over?.id ?? active.id)}.`,
+    onDragCancel: ({ active }) => `Hætt við. ${name(active.id)}: áfram í ${place(active.id)}.`,
+  }
+
   return (
-    <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+    <DndContext
+      id="rotation"
+      sensors={sensors}
+      collisionDetection={closestCenter}
+      onDragEnd={handleDragEnd}
+      accessibility={{
+        announcements,
+        screenReaderInstructions: {
+          draggable:
+            'Ýttu á bilslá til að taka fjölskyldu upp, örvatakka til að færa hana og aftur á bilslá til að sleppa. Escape hættir við.',
+        },
+      }}
+    >
       <SortableContext items={order} strategy={verticalListSortingStrategy}>
         <div className="flex flex-col gap-2">
           {orderedHouseholds.map((household, index) => (

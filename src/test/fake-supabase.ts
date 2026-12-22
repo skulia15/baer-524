@@ -74,6 +74,7 @@ class Query implements PromiseLike<{ data: unknown; error: unknown; count?: numb
   private orderBy: { col: string; asc: boolean } | null = null
   private limitN: number | null = null
   private onConflict: string[] = []
+  private ignoreDuplicates = false
 
   constructor(
     private db: FakeDb,
@@ -91,9 +92,10 @@ class Query implements PromiseLike<{ data: unknown; error: unknown; count?: numb
     this.payload = Array.isArray(rows) ? rows : [rows]
     return this
   }
-  upsert(rows: Row | Row[], opts?: { onConflict?: string }) {
+  upsert(rows: Row | Row[], opts?: { onConflict?: string; ignoreDuplicates?: boolean }) {
     this.op = 'upsert'
     this.payload = Array.isArray(rows) ? rows : [rows]
+    this.ignoreDuplicates = opts?.ignoreDuplicates ?? false
     this.onConflict = (opts?.onConflict ?? 'id').split(',').map((s) => s.trim())
     return this
   }
@@ -173,12 +175,12 @@ class Query implements PromiseLike<{ data: unknown; error: unknown; count?: numb
         all.push(...affected)
         break
       case 'upsert':
-        affected = this.payload.map((p) => {
+        affected = this.payload.flatMap((p) => {
           const existing = all.find((r) => this.onConflict.every((c) => sameValue(r[c], p[c])))
-          if (existing) return Object.assign(existing, p)
+          if (existing) return this.ignoreDuplicates ? [] : [Object.assign(existing, p)]
           const row = { id: newId(), ...p }
           all.push(row)
-          return row
+          return [row]
         })
         break
       case 'update':
@@ -235,6 +237,10 @@ class Query implements PromiseLike<{ data: unknown; error: unknown; count?: numb
 
 export class FakeDb {
   tables: Tables
+  /** Postgres functions called, in order. They are tested in supabase/tests, not here. */
+  rpcCalls: { name: string; args: Row }[] = []
+  /** What each Postgres function returns; `{ status: 'ok', cancelled: [] }` by default */
+  rpcResults: Record<string, unknown> = {}
   /** `${table}.${op}` → error message, to simulate failures */
   failures: Record<string, string> = {}
   userId: string | null = null
@@ -256,10 +262,11 @@ export class FakeDb {
           },
           error: null,
         }),
+        signInWithPassword: async () => ({ error: null }),
         admin: {
           createUser: async ({ email }: { email: string }) => {
             if (Object.values(this.authEmails).includes(email)) {
-              return { data: { user: null }, error: { message: 'User already registered' } }
+              return { data: { user: null }, error: { message: 'User already registered', code: 'email_exists' } }
             }
             const id = newId()
             this.authEmails[id] = email
@@ -270,6 +277,12 @@ export class FakeDb {
             return { error: null }
           },
         },
+      },
+      rpc: async (name: string, args: Row) => {
+        this.rpcCalls.push({ name, args })
+        const failure = this.failures[name]
+        if (failure) return { data: null, error: { message: failure } }
+        return { data: this.rpcResults[name] ?? { status: 'ok', cancelled: [] }, error: null }
       },
       from: (table: string) =>
         new Query(this, table, role === 'user' && this.clientReadOnly.has(table)),

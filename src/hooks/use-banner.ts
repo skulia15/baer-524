@@ -1,23 +1,22 @@
 'use client'
 
-import { createContext, useContext, useState, useCallback } from 'react'
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 
 type BannerVariant = 'success' | 'error'
-
-interface BannerState {
-  message: string
-  variant: BannerVariant
-  visible: boolean
-}
+type BannerState = { message: string; variant: BannerVariant }
 
 interface BannerContextValue {
-  banner: BannerState
+  banner: BannerState | null
   showBanner: (message: string, variant?: BannerVariant) => void
+  hideBanner: () => void
 }
 
+const SUCCESS_MS = 5000
+
 export const BannerContext = createContext<BannerContextValue>({
-  banner: { message: '', variant: 'success', visible: false },
+  banner: null,
   showBanner: () => {},
+  hideBanner: () => {},
 })
 
 export function useBanner() {
@@ -25,18 +24,25 @@ export function useBanner() {
 }
 
 export function useBannerState(): BannerContextValue {
-  const [banner, setBanner] = useState<BannerState>({
-    message: '',
-    variant: 'success',
-    visible: false,
-  })
+  const [banner, setBanner] = useState<BannerState | null>(null)
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
 
-  const showBanner = useCallback((message: string, variant: BannerVariant = 'success') => {
-    setBanner({ message, variant, visible: true })
-    setTimeout(() => {
-      setBanner((prev) => ({ ...prev, visible: false }))
-    }, 3000)
+  const hideBanner = useCallback(() => {
+    clearTimeout(timer.current)
+    setBanner(null)
   }, [])
 
-  return { banner, showBanner }
+  // Errors stay until dismissed or replaced
+  const showBanner = useCallback(
+    (message: string, variant: BannerVariant = 'success') => {
+      clearTimeout(timer.current)
+      setBanner({ message, variant })
+      if (variant === 'success') timer.current = setTimeout(hideBanner, SUCCESS_MS)
+    },
+    [hideBanner],
+  )
+
+  useEffect(() => () => clearTimeout(timer.current), [])
+
+  return { banner, showBanner, hideBanner }
 }

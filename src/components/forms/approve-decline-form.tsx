@@ -2,96 +2,85 @@
 
 import { approveRequest, declineRequest } from '@/actions/request'
 import { approveSwap, declineSwap } from '@/actions/swap'
-import { useBanner } from '@/hooks/use-banner'
-import { useRouter } from 'next/navigation'
+import { MessageField } from '@/components/forms/message-field'
+import { useSubmit } from '@/hooks/use-submit'
 import { useState } from 'react'
 
 interface ApproveDeclineFormProps {
   type: 'request' | 'swap'
   id: string
+  /** The family's own head answers first; approving then sends it on to this household */
+  forwardsTo: string | null
 }
 
-export function ApproveDeclineForm({ type, id }: ApproveDeclineFormProps) {
-  const router = useRouter()
-  const { showBanner } = useBanner()
+const TEXT = {
+  request: { approved: 'Beiðni samþykkt', declined: 'Beiðni hafnað' },
+  swap: { approved: 'Skipti samþykkt', declined: 'Skiptatillögu hafnað' },
+}
+
+export function ApproveDeclineForm({ type, id, forwardsTo }: ApproveDeclineFormProps) {
+  const { submit, submitting } = useSubmit()
   const [declining, setDeclining] = useState(false)
   const [reason, setReason] = useState('')
-  const [loading, setLoading] = useState(false)
 
-  async function handleApprove() {
-    setLoading(true)
-    const result = type === 'request' ? await approveRequest(id) : await approveSwap(id)
-    if (result.error) {
-      showBanner(result.error, 'error')
-    } else {
-      showBanner(type === 'request' ? 'Beiðni samþykkt' : 'Skipti samþykkt')
-      router.push('/tilkynningar')
-    }
-    setLoading(false)
-  }
+  const approve = () =>
+    submit(
+      () => (type === 'request' ? approveRequest(id) : approveSwap(id)),
+      forwardsTo ? `Samþykkt og send áfram. Bíður svars: ${forwardsTo}` : TEXT[type].approved,
+      '/tilkynningar',
+    )
 
-  async function handleDecline() {
-    setLoading(true)
-    const result =
-      type === 'request' ? await declineRequest(id, reason) : await declineSwap(id, reason)
-    if (result.error) {
-      showBanner(result.error, 'error')
-    } else {
-      showBanner(type === 'request' ? 'Beiðni hafnað' : 'Skiptatillögu hafnað')
-      router.push('/tilkynningar')
-    }
-    setLoading(false)
-  }
+  const decline = () =>
+    submit(
+      () => (type === 'request' ? declineRequest(id, reason) : declineSwap(id, reason)),
+      TEXT[type].declined,
+      '/tilkynningar',
+    )
 
-  return (
-    <div>
-      {!declining ? (
+  if (declining) {
+    return (
+      <div className="space-y-3">
+        <MessageField id="reason" label="Ástæða (valfrjálst)" value={reason} onChange={setReason} />
         <div className="flex gap-3">
           <button
             type="button"
-            onClick={handleApprove}
-            disabled={loading}
-            className="flex-1 rounded-xl bg-green-700 py-3 text-sm font-medium text-white transition-colors hover:bg-green-800 disabled:opacity-50"
+            onClick={() => setDeclining(false)}
+            disabled={submitting}
+            className="flex-1 rounded-xl border border-stone-300 py-3 text-sm font-medium text-stone-700 transition-colors hover:bg-stone-50 disabled:opacity-50"
           >
-            Samþykkja
+            Hætta við
           </button>
           <button
             type="button"
-            onClick={() => setDeclining(true)}
-            disabled={loading}
-            className="flex-1 rounded-xl border border-red-200 py-3 text-sm font-medium text-red-600 transition-colors hover:bg-red-50 disabled:opacity-50"
+            onClick={decline}
+            disabled={submitting}
+            className="flex-1 rounded-xl bg-red-700 py-3 text-sm font-medium text-white transition-colors hover:bg-red-800 disabled:opacity-50"
           >
-            Hafna
+            {submitting ? 'Vistar…' : 'Staðfesta höfnun'}
           </button>
         </div>
-      ) : (
-        <div className="space-y-3">
-          <textarea
-            value={reason}
-            onChange={(e) => setReason(e.target.value)}
-            placeholder="Ástæða (valfrjálst)..."
-            className="w-full rounded-xl border border-stone-200 px-3 py-2.5 text-sm text-stone-900 placeholder:text-stone-400 focus:border-green-600 focus:outline-none focus:ring-2 focus:ring-green-600/20"
-            rows={3}
-          />
-          <div className="flex gap-3">
-            <button
-              type="button"
-              onClick={() => setDeclining(false)}
-              className="flex-1 rounded-xl border border-stone-200 py-3 text-sm text-stone-600 transition-colors hover:bg-stone-50"
-            >
-              Hætta við
-            </button>
-            <button
-              type="button"
-              onClick={handleDecline}
-              disabled={loading}
-              className="flex-1 rounded-xl bg-red-600 py-3 text-sm font-medium text-white transition-colors hover:bg-red-700 disabled:opacity-50"
-            >
-              Staðfesta höfnun
-            </button>
-          </div>
-        </div>
-      )}
+      </div>
+    )
+  }
+
+  return (
+    <div className="flex gap-3">
+      <button
+        type="button"
+        onClick={approve}
+        disabled={submitting}
+        className="flex-1 rounded-xl bg-green-700 py-3 text-sm font-medium text-white transition-colors hover:bg-green-800 disabled:opacity-50"
+      >
+        {submitting ? 'Vistar…' : 'Samþykkja'}
+      </button>
+      <button
+        type="button"
+        onClick={() => setDeclining(true)}
+        disabled={submitting}
+        className="flex-1 rounded-xl border border-red-300 py-3 text-sm font-medium text-red-700 transition-colors hover:bg-red-50 disabled:opacity-50"
+      >
+        Hafna
+      </button>
     </div>
   )
 }

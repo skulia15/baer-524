@@ -1,44 +1,33 @@
 import type { ProfileWithHousehold } from '@/actions/admin'
 import { isAdmin } from '@/lib/admin'
-import { createClient } from '@/lib/supabase/server'
+import { requireMember } from '@/lib/session'
 import { createServiceClient } from '@/lib/supabase/service'
 import type { Household } from '@/types/db'
+import type { Metadata } from 'next'
 import { redirect } from 'next/navigation'
 import { AdminClient } from './admin-client'
 
+export const metadata: Metadata = { title: 'Stjórnun' }
+
 export default async function AdminPage() {
-  const supabase = await createClient()
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
-  if (!user) redirect('/login')
-
-  const { data: profile } = await supabase
-    .from('profile')
-    .select('email, household:household_id(house_id)')
-    .eq('id', user.id)
-    .single()
-
+  const { supabase, user, profile } = await requireMember()
   if (!isAdmin(user)) redirect('/dagatal')
 
-  const houseId = (profile?.household as unknown as { house_id: string } | null)?.house_id
-
-  const serviceClient = createServiceClient()
-  const { data: profiles } = await serviceClient
-    .from('profile')
-    .select('*, household:household_id(id, name, color)')
-    .order('name')
-
-  const { data: households } = await supabase
-    .from('household')
-    .select('*')
-    .eq('house_id', houseId ?? '')
-    .order('name')
+  const [profiles, households] = await Promise.all([
+    createServiceClient()
+      .from('profile')
+      .select('*, household:household_id(id, name, color)')
+      .order('name'),
+    supabase.from('household').select('*').eq('house_id', profile.household.house_id).order('name'),
+  ])
+  const error = profiles.error ?? households.error
+  if (error) throw new Error(`Could not load the admin page: ${error.message}`)
 
   return (
     <AdminClient
-      profiles={(profiles ?? []) as ProfileWithHousehold[]}
-      households={(households ?? []) as Household[]}
+      currentUserId={user.id}
+      profiles={profiles.data as ProfileWithHousehold[]}
+      households={households.data as Household[]}
     />
   )
 }

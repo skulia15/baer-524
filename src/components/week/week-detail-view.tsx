@@ -1,10 +1,11 @@
+import { CalendarBackLink } from '@/components/calendar/calendar-back-link'
+import { formatDays } from '@/lib/booking-text'
+import { type CalendarWeek, SHARED_WEEK_NAMES } from '@/lib/calendar'
 import { getHouseholdStyle } from '@/lib/colors'
 import { formatDay, formatWeekRange } from '@/lib/dates'
 import { weekHref } from '@/lib/rotation-year'
-import type { DayPlan, DayRelease, Household, Profile, WeekAllocation } from '@/types/db'
-import { addDays } from 'date-fns'
+import type { DayPlan, DayRelease, Household } from '@/types/db'
 import {
-  ArrowLeft,
   ArrowLeftRight,
   ArrowRight,
   CalendarCheck,
@@ -12,255 +13,250 @@ import {
   CalendarX,
   ChevronLeft,
   ChevronRight,
+  Clock,
+  type LucideIcon,
 } from 'lucide-react'
 import Link from 'next/link'
 import { RetractDayButton } from './retract-day-button'
 
-type DayTransfer = {
-  from: { name: string; color: string }
-  to: { name: string; color: string }
-  type: 'swap' | 'request'
+/** A request or swap from our family that still waits for an answer */
+export type SentItem = {
+  href: string
+  type: 'request' | 'swap'
+  byMe: boolean
+  days: string[]
+  /** Household that answers; null when it is our own head */
+  answers: string | null
 }
 
+type WeekLink = { href: string; label: string } | null
+
 interface WeekDetailViewProps {
-  allocation: WeekAllocation
-  household: Household | null
+  week: CalendarWeek & { household: Household | null }
+  days: string[]
+  today: string
   releases: DayRelease[]
   plans: DayPlan[]
-  profile: Profile
-  prevWeek: number | null
-  nextWeek: number | null
-  dayTransfers: Record<string, DayTransfer>
-  year: number
-  isAdmin: boolean
-  /** Households referenced on this page (plans, transfers), for names and colours */
-  households: Pick<Household, 'id' | 'name' | 'color'>[]
+  /** The reader's household */
+  householdId: string
+  isOwn: boolean
+  canRelease: boolean
+  prev: WeekLink
+  next: WeekLink
+  dayTransfers: Record<string, { from: Household; to: Household; type: 'swap' | 'request' }>
+  households: Map<string, Household>
+  sent: SentItem[]
+  /** Household waiting for each released day */
+  requestedBy: Record<string, string>
 }
 
 export function WeekDetailView({
-  allocation,
-  household,
+  week,
+  days,
+  today,
   releases,
   plans,
-  profile,
-  prevWeek,
-  nextWeek,
+  householdId,
+  isOwn,
+  canRelease,
+  prev,
+  next,
   dayTransfers,
-  year,
-  isAdmin,
   households,
+  sent,
+  requestedBy,
 }: WeekDetailViewProps) {
-  const today = new Date().toISOString().split('T')[0]
-  const isPast = allocation.week_end < today
-  const isOwn = allocation.household_id === profile.household_id
-  const isShared = allocation.type !== 'household'
-  const canRelease = profile.role === 'head' || isAdmin
+  const { household } = week
+  const isPast = week.week_end < today
+  const isShared = week.type !== 'household'
+  const releaseByDay = new Map(releases.map((r) => [r.date, r]))
+  const isFree = (d: string) => d >= today && releaseByDay.get(d)?.status === 'released'
+  const isTaken = (d: string) => releaseByDay.get(d)?.status === 'claimed'
 
-  const days: Date[] = []
-  const start = new Date(allocation.week_start)
-  for (let i = 0; i < 7; i++) {
-    days.push(addDays(start, i))
-  }
-
-  const releasedDays = new Set(releases.filter((r) => r.status === 'released').map((r) => r.date))
-  const claimedDays = new Set(releases.filter((r) => r.status === 'claimed').map((r) => r.date))
-  const releasedDayIds = new Map(
-    releases.filter((r) => r.status === 'released').map((r) => [r.date, r.id]),
-  )
-  const plannedDays = new Set(plans.map((p) => p.date))
-  const householdById = new Map(households.map((h) => [h.id, h]))
-  // Shared weeks: which households have signed up for each day
-  const signupsByDay = new Map<string, Pick<Household, 'id' | 'name' | 'color'>[]>()
-  for (const p of plans) {
-    const hh = householdById.get(p.household_id)
-    if (hh) signupsByDay.set(p.date, [...(signupsByDay.get(p.date) ?? []), hh])
-  }
-  const weAreSignedUp = plans.some((p) => p.household_id === profile.household_id)
-
-  const barStyle = household
-    ? getHouseholdStyle(household.color)
-    : { backgroundColor: '#9ca3af', color: '#ffffff' }
+  const alreadyRequested = sent.filter((s) => s.type === 'request').flatMap((s) => s.days)
+  const canRequest = !isOwn && days.some((d) => isFree(d) && !alreadyRequested.includes(d))
+  const canSwap = days.some((d) => d >= today && !isTaken(d))
+  const title = [
+    `Vika ${week.week_number}`,
+    household?.name,
+    isShared && SHARED_WEEK_NAMES[week.type],
+  ]
+  const href = (page: string) => weekHref(week.year, week.week_number, page)
 
   return (
     <div>
-      <div className="flex items-center justify-between border-b border-stone-100 px-4 py-3">
+      <div className="flex items-center justify-between border-b border-stone-100 px-4 py-1">
+        <CalendarBackLink weekStart={week.week_start} weekEnd={week.week_end} today={today} />
+        <div className="-mr-3 flex">
+          {prev && <WeekArrow {...prev} Icon={ChevronLeft} />}
+          {next && <WeekArrow {...next} Icon={ChevronRight} />}
+        </div>
+      </div>
+
+      <div className="px-4 py-3" style={getHouseholdStyle(household?.color ?? '#57534e')}>
+        <h1 className="font-semibold">{title.filter(Boolean).join(' · ')}</h1>
+        <p className="text-sm">
+          {formatWeekRange(week.week_start, week.week_end)}
+          {isOwn && ' · þín vika'}
+        </p>
+      </div>
+
+      {sent.map((item) => (
         <Link
-          href={`/dagatal?ar=${year}`}
-          className="flex items-center gap-1 text-sm text-green-700"
+          key={item.href}
+          href={item.href}
+          className="flex min-h-11 items-center gap-3 border-b border-amber-200 bg-amber-50 px-4 py-2.5 text-sm text-stone-800 transition-colors hover:bg-amber-100"
         >
-          <ArrowLeft className="h-4 w-4" />
-          Dagatal
+          <Clock className="h-4 w-4 shrink-0 text-amber-800" />
+          <span className="flex-1">
+            <span className="block font-medium">
+              {item.byMe ? 'Þú hefur' : 'Fjölskyldan þín hefur'}{' '}
+              {item.type === 'request' ? 'óskað eftir dögum' : 'lagt til skipti'}
+            </span>
+            <span className="block">{formatDays(item.days)}</span>
+            <span className="block text-stone-700">
+              {item.answers ? `Bíður svars: ${item.answers}` : 'Bíður samþykkis í þinni fjölskyldu'}
+            </span>
+          </span>
+          <ChevronRight className="h-4 w-4 shrink-0 text-stone-600" />
         </Link>
-        <div className="flex gap-1">
-          {prevWeek && (
-            <Link
-              href={weekHref(year, prevWeek)}
-              className="rounded-lg p-1.5 text-green-700 transition-colors hover:bg-stone-100"
-            >
-              <ChevronLeft className="h-4 w-4" />
-            </Link>
-          )}
-          {nextWeek && (
-            <Link
-              href={weekHref(year, nextWeek)}
-              className="rounded-lg p-1.5 text-green-700 transition-colors hover:bg-stone-100"
-            >
-              <ChevronRight className="h-4 w-4" />
-            </Link>
-          )}
-        </div>
-      </div>
+      ))}
 
-      <div className="px-4 py-3" style={barStyle}>
-        <div className="font-semibold">
-          Vika {allocation.week_number}
-          {!isShared && household && ` — ${household.name}`}
-          {isShared && household && ` — ${household.name}`}
-          {isShared &&
-            (allocation.type === 'shared_verslunarmannahelgi' ? ' — Versló vika' : ' — Vinnuvika')}
-        </div>
-        <div className="text-sm opacity-90">
-          {formatWeekRange(allocation.week_start, allocation.week_end)}
-        </div>
-      </div>
-
-      <div className="divide-y divide-stone-100 px-4">
+      <ul className="divide-y divide-stone-100 px-4">
         {days.map((day) => {
-          const dateStr = day.toISOString().split('T')[0]
-          const isReleased = releasedDays.has(dateStr)
-          const isClaimed = claimedDays.has(dateStr)
-          const isPlanned = plannedDays.has(dateStr)
-
-          let statusLabel: string
-          let statusColor: string
-          const signups = isShared ? (signupsByDay.get(dateStr) ?? []) : []
-          if (isShared) {
-            statusLabel = signups.length ? `${signups.length} skráð` : 'Enginn skráður'
-            statusColor = signups.length ? 'text-green-700' : 'text-stone-400'
-          } else if (isClaimed) {
-            statusLabel = 'Krafist'
-            statusColor = 'text-green-700'
-          } else if (isReleased) {
-            statusLabel = 'Dagur laus / í boði'
-            statusColor = 'text-orange-600'
-          } else if (isPlanned) {
-            statusLabel = 'Staðfest'
-            statusColor = 'text-green-600'
-          } else {
-            statusLabel = 'Úthlutað'
-            statusColor = 'text-stone-400'
-          }
-
-          const transfer = dayTransfers[dateStr]
+          const release = releaseByDay.get(day)
+          const signups = isShared
+            ? plans.filter((p) => p.date === day).map((p) => households.get(p.household_id))
+            : []
+          const status = isShared
+            ? {
+                text: signups.length ? `${signups.length} skráð` : 'Enginn skráður',
+                color: signups.length ? 'text-green-700' : 'text-stone-600',
+              }
+            : release?.status === 'claimed'
+              ? {
+                  text: `Frátekið – ${households.get(release.claimed_by_household_id ?? '')?.name}`,
+                  color: 'text-green-700',
+                }
+              : release
+                ? { text: 'Laust', color: 'text-orange-800' }
+                : plans.some((p) => p.date === day)
+                  ? { text: 'Staðfest', color: 'text-green-700' }
+                  : { text: 'Úthlutað', color: 'text-stone-600' }
+          const transfer = dayTransfers[day]
 
           return (
-            <div key={dateStr} className="py-2.5">
-              <div className="flex items-center justify-between">
-                <span className="text-sm text-stone-800">{formatDay(day)}</span>
-                <div className="flex items-center gap-2">
-                  {isOwn && isReleased && !isPast && releasedDayIds.get(dateStr) && (
-                    <RetractDayButton dayReleaseId={releasedDayIds.get(dateStr)!} />
-                  )}
-                  <span className={`text-xs font-medium ${statusColor}`}>{statusLabel}</span>
-                </div>
+            <li key={day} className="py-1.5">
+              <div className="flex min-h-9 flex-wrap items-center gap-x-2">
+                <span className="mr-auto text-base text-stone-800">
+                  {formatDay(day)}
+                  {day === today && <span className="text-sm text-stone-600"> · í dag</span>}
+                </span>
+                {isOwn && canRelease && release && isFree(day) && (
+                  <RetractDayButton
+                    dayReleaseId={release.id}
+                    date={day}
+                    requestedBy={requestedBy[day]}
+                  />
+                )}
+                <span className={`text-sm font-medium ${status.color}`}>{status.text}</span>
               </div>
               {signups.length > 0 && (
-                <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-stone-600">
-                  {signups.map((hh) => (
-                    <span key={hh.id} className="flex items-center gap-1">
-                      <span
-                        className="h-2 w-2 shrink-0 rounded-full"
-                        style={{ backgroundColor: hh.color }}
-                      />
-                      {hh.name}
-                    </span>
-                  ))}
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-stone-700">
+                  {signups.map((hh) => hh && <HouseholdName key={hh.id} household={hh} />)}
                 </div>
               )}
               {transfer && (
-                <div className="mt-1 flex items-center gap-1.5 text-xs text-stone-500">
-                  <span
-                    className="h-2 w-2 shrink-0 rounded-full"
-                    style={{ backgroundColor: transfer.from.color }}
-                  />
-                  <span>{transfer.from.name}</span>
-                  <ArrowRight className="h-3 w-3 shrink-0" />
-                  <span
-                    className="h-2 w-2 shrink-0 rounded-full"
-                    style={{ backgroundColor: transfer.to.color }}
-                  />
-                  <span>{transfer.to.name}</span>
-                  <span className="text-stone-400">
-                    ({transfer.type === 'swap' ? 'skipti' : 'beiðni'})
-                  </span>
+                <div className="flex items-center gap-1.5 text-sm text-stone-600">
+                  <HouseholdName household={transfer.from} />
+                  <ArrowRight className="h-3 w-3 shrink-0" role="img" aria-label="til" />
+                  <HouseholdName household={transfer.to} />
+                  <span>({transfer.type === 'swap' ? 'skipti' : 'beiðni'})</span>
                 </div>
               )}
-            </div>
+            </li>
           )
         })}
-      </div>
+      </ul>
 
-      {!isPast && isShared && (
-        <div className="mt-4 flex flex-col gap-2 px-4 pb-24">
-          <Link
-            href={weekHref(year, allocation.week_number, 'stadfesta')}
-            className="flex items-center justify-center gap-2 rounded-xl bg-green-700 px-4 py-3 text-sm font-medium text-white transition-colors hover:bg-green-800"
-          >
-            <CalendarCheck className="h-4 w-4" />
-            {weAreSignedUp ? 'Breyta skráningu' : 'Skrá okkur'}
-          </Link>
-        </div>
-      )}
-
-      {!isPast && !isShared && (
-        <div className="mt-4 flex flex-col gap-2 px-4 pb-24">
-          {isOwn && (
+      {!isPast && (
+        <div className="mt-4 flex flex-col gap-2 px-4 pb-8">
+          {isShared && (
+            <Action href={href('stadfesta')} Icon={CalendarCheck} primary>
+              {plans.some((p) => p.household_id === householdId)
+                ? 'Breyta skráningu'
+                : 'Skrá okkur'}
+            </Action>
+          )}
+          {!isShared && isOwn && (
             <>
-              <Link
-                href={weekHref(year, allocation.week_number, 'stadfesta')}
-                className="flex items-center justify-center gap-2 rounded-xl bg-green-700 px-4 py-3 text-sm font-medium text-white transition-colors hover:bg-green-800"
-              >
-                <CalendarCheck className="h-4 w-4" />
+              <Action href={href('stadfesta')} Icon={CalendarCheck} primary>
                 Staðfesta nýtingu
-              </Link>
+              </Action>
               {canRelease && (
-                <Link
-                  href={weekHref(year, allocation.week_number, 'losa')}
-                  className="flex items-center justify-center gap-2 rounded-xl border border-stone-200 px-4 py-3 text-sm font-medium text-stone-700 transition-colors hover:bg-stone-50"
-                >
-                  <CalendarX className="h-4 w-4" />
-                  Gera daga lausa / Í boði
-                </Link>
+                <Action href={href('losa')} Icon={CalendarX}>
+                  Gera daga lausa
+                </Action>
               )}
-              <Link
-                href={weekHref(year, allocation.week_number, 'skipti')}
-                className="flex items-center justify-center gap-2 rounded-xl border border-stone-200 px-4 py-3 text-sm font-medium text-stone-700 transition-colors hover:bg-stone-50"
-              >
-                <ArrowLeftRight className="h-4 w-4" />
-                Leggja til skipti
-              </Link>
             </>
           )}
-          {!isOwn && (
-            <>
-              <Link
-                href={weekHref(year, allocation.week_number, 'beidni')}
-                className="flex items-center justify-center gap-2 rounded-xl bg-green-700 px-4 py-3 text-sm font-medium text-white transition-colors hover:bg-green-800"
-              >
-                <CalendarPlus className="h-4 w-4" />
-                Óska eftir dögum
-              </Link>
-              <Link
-                href={weekHref(year, allocation.week_number, 'skipti')}
-                className="flex items-center justify-center gap-2 rounded-xl border border-stone-200 px-4 py-3 text-sm font-medium text-stone-700 transition-colors hover:bg-stone-50"
-              >
-                <ArrowLeftRight className="h-4 w-4" />
-                Leggja til skipti
-              </Link>
-            </>
+          {!isShared && canRequest && (
+            <Action href={href('beidni')} Icon={CalendarPlus} primary>
+              Óska eftir dögum
+            </Action>
+          )}
+          {!isShared && canSwap && (
+            <Action href={href('skipti')} Icon={ArrowLeftRight} primary={!isOwn && !canRequest}>
+              Leggja til skipti
+            </Action>
           )}
         </div>
       )}
     </div>
+  )
+}
+
+function WeekArrow({ href, label, Icon }: { href: string; label: string; Icon: LucideIcon }) {
+  return (
+    <Link
+      href={href}
+      aria-label={label}
+      className="flex h-11 w-11 items-center justify-center rounded-lg text-green-700 transition-colors hover:bg-stone-100"
+    >
+      <Icon className="h-5 w-5" />
+    </Link>
+  )
+}
+
+function HouseholdName({ household }: { household: Household }) {
+  return (
+    <span className="flex items-center gap-1">
+      <span
+        className="h-2 w-2 shrink-0 rounded-full"
+        style={{ backgroundColor: household.color }}
+      />
+      {household.name}
+    </span>
+  )
+}
+
+function Action({
+  href,
+  Icon,
+  primary = false,
+  children,
+}: { href: string; Icon: LucideIcon; primary?: boolean; children: string }) {
+  return (
+    <Link
+      href={href}
+      className={`flex items-center justify-center gap-2 rounded-xl border px-4 py-3 text-sm font-medium transition-colors ${
+        primary
+          ? 'border-green-700 bg-green-700 text-white hover:bg-green-800'
+          : 'border-stone-300 text-stone-700 hover:bg-stone-50'
+      }`}
+    >
+      <Icon className="h-4 w-4" />
+      {children}
+    </Link>
   )
 }
