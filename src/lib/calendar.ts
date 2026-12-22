@@ -17,10 +17,9 @@ export function calendarYear(ar: string | null | undefined, date = today()): num
   return Number(ar && /^\d{4}$/.test(ar) ? ar : date.slice(0, 4))
 }
 
-/** Months (1–12) to show: the current year starts at this month, other years are whole */
-export function visibleMonths(year: number, date: string): number[] {
-  const first = Number(date.slice(0, 4)) === year ? Number(date.slice(5, 7)) : 1
-  return Array.from({ length: 13 - first }, (_, i) => first + i)
+/** Whether `month` (1–12) is over in the current year. Months of other years never count. */
+export function isMonthOver(year: number, month: number, date: string): boolean {
+  return Number(date.slice(0, 4)) === year && month < Number(date.slice(5, 7))
 }
 
 /**

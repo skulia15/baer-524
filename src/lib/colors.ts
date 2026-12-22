@@ -48,3 +48,12 @@ export function getHouseholdFadedStyle(color: string): CSSProperties {
     color: color,
   }
 }
+
+/** The household's colour as a pale background, for dark text */
+export function getHouseholdTint(color: string, alpha: number): string {
+  const rgb = hexToRgb(color)
+  return rgb ? `rgba(${rgb.r},${rgb.g},${rgb.b},${alpha})` : '#f5f5f4'
+}
+
+/** Free days look the same everywhere: a green dashed outline */
+export const FREE_CLASS = 'border border-dashed border-green-700 bg-white text-green-800'

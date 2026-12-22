@@ -1,6 +1,6 @@
 import type { WeekAllocation } from '@/types/db'
 import { describe, expect, it } from 'vitest'
-import { calendarYear, swappedFrom, visibleMonths } from './calendar'
+import { calendarYear, isMonthOver, swappedFrom } from './calendar'
 
 describe('calendarYear', () => {
   it('opens the year today is in, even while the last rotation year is running', () => {
@@ -10,12 +10,12 @@ describe('calendarYear', () => {
   })
 })
 
-describe('visibleMonths', () => {
-  it('skips months that are over in the current year only', () => {
-    expect(visibleMonths(2026, '2026-12-22')).toEqual([12])
-    expect(visibleMonths(2027, '2027-01-02')).toHaveLength(12)
-    expect(visibleMonths(2027, '2026-12-22')).toHaveLength(12)
-    expect(visibleMonths(2026, '2027-01-02')).toHaveLength(12)
+describe('isMonthOver', () => {
+  it('is true for earlier months of the current year only', () => {
+    expect(isMonthOver(2026, 11, '2026-12-22')).toBe(true)
+    expect(isMonthOver(2026, 12, '2026-12-22')).toBe(false)
+    expect(isMonthOver(2027, 1, '2026-12-22')).toBe(false)
+    expect(isMonthOver(2026, 1, '2027-01-02')).toBe(false)
   })
 })
 

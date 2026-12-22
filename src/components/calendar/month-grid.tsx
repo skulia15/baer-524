@@ -1,5 +1,5 @@
-import { type CalendarWeek, SHARED_WEEK_NAMES, swappedFrom } from '@/lib/calendar'
-import { getHouseholdStyle } from '@/lib/colors'
+import { type CalendarWeek, SHARED_WEEK_NAMES, isMonthOver, swappedFrom } from '@/lib/calendar'
+import { FREE_CLASS, getHouseholdStyle, getHouseholdTint } from '@/lib/colors'
 import { weekHref } from '@/lib/rotation-year'
 import type { Household } from '@/types/db'
 import Link from 'next/link'
@@ -38,6 +38,22 @@ interface Props extends CalendarData {
   holidays: Map<string, string>
 }
 
+interface Day {
+  day: number
+  date: string
+  week: CalendarWeek | undefined
+  owner: Household | undefined
+  /** Household that got the day from its owner */
+  takenBy: Household | undefined
+  isFree: boolean
+  isPast: boolean
+  isSwapped: boolean
+}
+
+/** Neighbouring days with the same key are drawn as one bar */
+const barKey = ({ week, owner, takenBy, isFree, isPast, isSwapped }: Day) =>
+  week && [SHARED_WEEK_NAMES[week.type] ?? (takenBy ?? owner)?.id, isFree, isPast, isSwapped].join()
+
 export function MonthGrid({
   year,
   month,
@@ -48,72 +64,92 @@ export function MonthGrid({
   holidays,
   today,
   approvedSwaps,
+  filter,
 }: Props) {
   const daysInMonth = new Date(year, month, 0).getDate()
   const startOffset = (new Date(year, month - 1, 1).getDay() + 6) % 7 // Monday = 0
-  const trailing = (7 - ((startOffset + daysInMonth) % 7)) % 7
   const householdMap = new Map(households.map((h) => [h.id, h]))
   const releaseByDate = new Map(releases.map((r) => [r.date, r]))
-  const dateOf = (day: number) =>
-    `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+  const columnOf = (day: number) => (startOffset + day - 1) % 7
 
-  const monthHolidays = Array.from({ length: daysInMonth }, (_, i) => i + 1).flatMap((day) => {
-    const name = holidays.get(dateOf(day))
+  const getDayInfo = (day: number): Day => {
+    // Date.UTC carries days 0 and 32 over to the months next to this one
+    const date = new Date(Date.UTC(year, month - 1, day)).toISOString().slice(0, 10)
+    const week = weeks.find((w) => w.week_start <= date && date <= w.week_end)
+    const release = releaseByDate.get(date)
+    return {
+      day,
+      date,
+      week,
+      owner: householdMap.get(week?.household_id ?? ''),
+      takenBy: householdMap.get(release?.claimed_by_household_id ?? ''),
+      isFree: release?.status === 'released' && date >= today,
+      isPast: date < today,
+      isSwapped: !!week && swappedFrom(week, approvedSwaps) !== null,
+    }
+  }
+  // One day extra on each side, to see whether a bar carries on into the next month
+  const days = Array.from({ length: daysInMonth + 2 }, (_, i) => getDayInfo(i))
+  const keys = days.map(barKey)
+
+  const monthHolidays = days.slice(1, -1).flatMap(({ day, date }) => {
+    const name = holidays.get(date)
     return name ? [{ day, name }] : []
   })
 
-  const cells = Array.from({ length: daysInMonth }, (_, i) => {
-    const day = i + 1
-    const date = dateOf(day)
-    const column = (startOffset + i) % 7
-    const week = weeks.find((w) => w.week_start <= date && date <= w.week_end)
-    const release = releaseByDate.get(date)
+  const cells = days.slice(1, -1).map((info) => {
+    const { day, date } = info
+    const column = columnOf(day)
+    const isStart = keys[day] !== keys[day - 1]
 
-    // The name is written once per stretch of days, over as many cells as it covers
-    const startsLabel = week && (date === week.week_start || column === 0 || day === 1)
-    const weekDaysLeft = 7 - ((column + 4) % 7) // weeks run Thursday to Wednesday
-    const labelSpan = startsLabel ? Math.min(weekDaysLeft, 7 - column, daysInMonth - i) : 0
+    // A bar is drawn once per row, from its first cell there and over the ones after it
+    let span = 0
+    if (isStart || column === 0 || day === 1) {
+      span = 1
+      while (column + span < 7 && day + span <= daysInMonth && keys[day + span] === keys[day]) {
+        span++
+      }
+    }
 
     return (
       <DayCell
         key={date}
-        day={day}
-        date={date}
+        {...info}
         dayName={`${DAY_NAMES[column]} ${day}. ${MONTH_NAMES[month - 1]}`}
-        week={week}
-        owner={householdMap.get(week?.household_id ?? '')}
-        takenBy={householdMap.get(release?.claimed_by_household_id ?? '')}
-        isFree={release?.status === 'released' && date >= today}
+        column={column}
         currentHouseholdId={currentHouseholdId}
-        isSwapped={!!week && swappedFrom(week, approvedSwaps) !== null}
         holiday={holidays.get(date)}
-        today={today}
-        labelSpan={labelSpan}
+        isToday={date === today}
+        isStart={isStart}
+        isEnd={keys[day] !== keys[day + span]}
+        span={span}
+        filter={filter}
       />
     )
   })
 
   return (
-    <section className="mb-6">
-      <h2 className="mb-1 px-1 text-base font-semibold capitalize text-stone-800">
-        {MONTH_NAMES[month - 1]}
-      </h2>
-      <div className="grid grid-cols-7" aria-hidden="true">
-        {DAY_NAMES.map((d) => (
-          <div key={d} className="py-1 text-center text-xs font-medium capitalize text-stone-600">
-            {d.slice(0, 3)}
-          </div>
-        ))}
+    <section
+      data-this-month={today.startsWith(days[1].date.slice(0, 7)) || undefined}
+      // Months that are over only show on wide screens, which have room for the whole year
+      className={`mb-6 min-w-0 scroll-mt-14 ${isMonthOver(year, month, today) ? 'hidden xl:block' : ''}`}
+    >
+      {/* Sticks below the calendar's own 56px header */}
+      <div className="sticky top-14 z-10 bg-white">
+        <h2 className="px-1 pt-1 text-base font-semibold capitalize text-stone-800">
+          {MONTH_NAMES[month - 1]}
+        </h2>
+        <div className="grid grid-cols-7" aria-hidden="true">
+          {DAY_NAMES.map((d) => (
+            <div key={d} className="py-1 text-center text-xs font-medium capitalize text-stone-600">
+              {d.slice(0, 3)}
+            </div>
+          ))}
+        </div>
       </div>
-      <div className="grid grid-cols-7 gap-px overflow-hidden rounded-lg border border-stone-200 bg-stone-200">
-        {startOffset > 0 && (
-          <div className="bg-white" style={{ gridColumn: `span ${startOffset}` }} />
-        )}
-        {cells}
-        {trailing > 0 && <div className="bg-white" style={{ gridColumn: `span ${trailing}` }} />}
-      </div>
+      <div className="grid grid-cols-7">{cells}</div>
       {monthHolidays.length > 0 && (
-        <ul className="mt-1.5 flex flex-wrap gap-x-4 gap-y-0.5 px-1 text-sm text-stone-700">
+        <ul className="mt-1 flex flex-wrap gap-x-4 gap-y-0.5 px-1 text-sm text-stone-700">
           {monthHolidays.map(({ day, name }) => (
             <li key={day}>
               <span className="font-semibold text-red-700">{day}.</span> {name}
@@ -125,109 +161,123 @@ export function MonthGrid({
   )
 }
 
-function rgba(hex: string, alpha: number): string {
-  const n = Number.parseInt(hex.slice(1), 16)
-  return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${alpha})`
-}
-
-interface DayCellProps {
-  day: number
-  date: string
+interface DayCellProps extends Day {
   dayName: string
-  week: CalendarWeek | undefined
-  owner: Household | undefined
-  takenBy: Household | undefined
-  isFree: boolean
+  /** 0 is Monday */
+  column: number
   currentHouseholdId: string
-  isSwapped: boolean
   holiday: string | undefined
-  today: string
-  /** Cells the owner's name may cover, starting here; 0 when it is written elsewhere */
-  labelSpan: number
+  isToday: boolean
+  /** Whether the bar begins here, and ends within its span, rather than in another row */
+  isStart: boolean
+  isEnd: boolean
+  /** Cells the bar covers, starting here; 0 when it starts in an earlier cell */
+  span: number
+  filter: string | null
 }
 
 function DayCell({
   day,
-  date,
   dayName,
+  column,
   week,
   owner,
   takenBy,
   isFree,
-  currentHouseholdId,
+  isPast,
   isSwapped,
+  currentHouseholdId,
   holiday,
-  today,
-  labelSpan,
+  isToday,
+  isStart,
+  isEnd,
+  span,
+  filter,
 }: DayCellProps) {
-  const isPast = date < today
-  const isOwn = !!owner && owner.id === currentHouseholdId
   const sharedName = week && SHARED_WEEK_NAMES[week.type]
-  const color = owner?.color ?? SHARED_COLOR
-  const name = sharedName ?? owner?.name
+  const holder = takenBy ?? owner
+  const isOwn = !!holder && !sharedName && holder.id === currentHouseholdId
+  const color = holder?.color ?? SHARED_COLOR
 
-  const style: CSSProperties = {}
-  if (week && !isPast) {
-    style.backgroundColor = '#ffffff'
-    style.backgroundImage = sharedName
-      ? `repeating-linear-gradient(-45deg, ${rgba(color, 0.22)} 0 4px, ${rgba(color, 0.05)} 4px 8px)`
-      : `linear-gradient(${rgba(takenBy?.color ?? color, 0.18)} 0 0)`
+  let bar: CSSProperties = { color: isPast ? '#57534e' : '#1c1917' }
+  if (sharedName) {
+    bar.backgroundImage = `repeating-linear-gradient(-45deg, ${getHouseholdTint(color, 0.3)} 0 4px, ${getHouseholdTint(color, 0.1)} 4px 8px)`
+  } else if (isFree) {
+    bar = {}
+  } else if (isOwn && !isPast) {
+    // Own days are solid and the others pale, so they stand out without colour
+    bar = getHouseholdStyle(color)
+  } else {
+    bar.backgroundColor = getHouseholdTint(color, isPast ? 0.1 : 0.2)
+    if (isStart) bar.boxShadow = `inset 4px 0 ${isPast ? getHouseholdTint(color, 0.4) : color}`
   }
+
+  let name = sharedName ?? holder?.name
+  if (isFree) name = span > 1 ? `Laust · ${name}` : 'Laust'
+
+  const isDimmed = filter !== null && (!!sharedName || isFree || holder?.id !== filter)
 
   const content = (
     <>
-      {week && <span className="absolute inset-x-0 top-0 h-1" style={{ backgroundColor: color }} />}
       <span
-        className={`mt-1 flex h-6 w-6 items-center justify-center self-center rounded-full text-sm font-semibold ${
-          date === today ? 'bg-stone-900 text-white' : holiday ? 'text-red-700' : 'text-stone-900'
-        } ${isPast && !holiday ? 'font-normal' : ''}`}
+        className={`mt-1 flex h-7 w-7 items-center justify-center self-center rounded-full text-sm ${
+          isPast ? 'font-normal' : 'font-semibold'
+        } ${
+          isToday
+            ? 'bg-stone-900 text-white'
+            : holiday
+              ? 'text-red-700 underline underline-offset-4'
+              : isPast
+                ? 'text-stone-600'
+                : 'text-stone-900'
+        }`}
       >
         {day}
       </span>
-      {holiday && <span className="absolute right-1 top-2 h-1.5 w-1.5 rounded-full bg-red-700" />}
-      {/* Own weeks get a solid bar under the name, so they stand out without colour */}
-      {isOwn && (
+      {week && span > 0 && (
+        // Taps go through to the day underneath, which can be in a later week than this one
         <span
-          className={`absolute inset-x-0 top-7 h-4 ${isPast ? 'bg-stone-200' : ''}`}
-          style={isPast ? undefined : { backgroundColor: color }}
-        />
-      )}
-      {labelSpan > 0 && name && (
-        <span
-          className="absolute left-0 top-7 z-10 h-4 truncate px-0.5 text-[11px] font-semibold leading-4 text-stone-900 max-[359px]:px-0 max-[359px]:text-[10px] max-[359px]:tracking-tighter"
-          style={{
-            width: `${labelSpan * 100}%`,
-            color: isOwn && !isPast ? getHouseholdStyle(color).color : undefined,
-          }}
+          className={`pointer-events-none absolute left-0 top-9 z-[1] h-6 ${isStart ? 'pl-0.5' : ''} ${
+            isEnd ? 'pr-0.5' : ''
+          } ${isDimmed ? 'opacity-25' : ''}`}
+          style={{ width: `${span * 100}%` }}
         >
-          {name}
-          {isSwapped && ' ↔'}
-        </span>
-      )}
-      {isFree && (
-        <span className="absolute inset-x-0.5 bottom-1 rounded bg-white text-center text-[11px] font-semibold leading-4 text-green-800 ring-1 ring-green-700">
-          laust
-        </span>
-      )}
-      {takenBy && (
-        <span
-          className="absolute inset-x-0.5 bottom-1 truncate rounded px-0.5 text-center text-[11px] font-semibold leading-4"
-          style={getHouseholdStyle(takenBy.color)}
-        >
-          {takenBy.name}
+          <span
+            className={`block h-full font-semibold ${
+              span === 1
+                ? 'overflow-hidden whitespace-nowrap pl-1.5 text-[11px] tracking-tighter'
+                : 'truncate pl-2.5 pr-1 text-xs max-[389px]:pl-1.5 max-[389px]:text-[11px]'
+            } ${isStart ? 'rounded-l-md' : ''} ${isEnd ? 'rounded-r-md' : ''} ${
+              isFree
+                ? `leading-[22px] ${FREE_CLASS} ${isStart ? '' : 'border-l-0'} ${isEnd ? '' : 'border-r-0'}`
+                : 'leading-6'
+            }`}
+            style={bar}
+          >
+            {name}
+            {isSwapped && ' ↔'}
+          </span>
         </span>
       )}
     </>
   )
 
-  const className = `relative flex min-h-[68px] flex-col ${isPast ? 'bg-stone-50' : 'bg-white'}`
-  if (!week) return <div className={className}>{content}</div>
+  const className =
+    'relative flex min-h-[66px] flex-col border-t border-stone-200 hover:bg-stone-100'
+  const style: CSSProperties = { gridColumnStart: column + 1 }
+  if (!week) {
+    return (
+      <div className={className} style={style}>
+        {content}
+      </div>
+    )
+  }
 
   const spoken = [
     dayName,
-    date === today && 'í dag',
+    isToday && 'í dag',
     owner?.name,
-    isOwn && 'þín vika',
+    owner?.id === currentHouseholdId && 'þín vika',
     sharedName && `sameiginleg vika, ${sharedName}`,
     takenBy && `frátekið, ${takenBy.name}`,
     isFree && 'laust',
@@ -238,7 +288,7 @@ function DayCell({
     <Link
       href={weekHref(week.year, week.week_number)}
       aria-label={spoken.filter(Boolean).join(', ')}
-      aria-current={date === today ? 'date' : undefined}
+      aria-current={isToday ? 'date' : undefined}
       className={className}
       style={style}
     >

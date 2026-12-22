@@ -1,7 +1,7 @@
 import { CalendarBackLink } from '@/components/calendar/calendar-back-link'
 import { formatDays } from '@/lib/booking-text'
 import { type CalendarWeek, SHARED_WEEK_NAMES } from '@/lib/calendar'
-import { getHouseholdStyle } from '@/lib/colors'
+import { FREE_CLASS, getHouseholdStyle } from '@/lib/colors'
 import { formatDay, formatWeekRange } from '@/lib/dates'
 import { weekHref } from '@/lib/rotation-year'
 import type { DayPlan, DayRelease, Household } from '@/types/db'
@@ -139,7 +139,7 @@ export function WeekDetailView({
                   color: 'text-green-700',
                 }
               : release
-                ? { text: 'Laust', color: 'text-orange-800' }
+                ? { text: 'Laust', color: `rounded px-1.5 ${FREE_CLASS}` }
                 : plans.some((p) => p.date === day)
                   ? { text: 'Staðfest', color: 'text-green-700' }
                   : { text: 'Úthlutað', color: 'text-stone-600' }

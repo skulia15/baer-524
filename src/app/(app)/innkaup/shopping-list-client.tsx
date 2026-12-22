@@ -180,7 +180,7 @@ export function ShoppingListClient({ items, log }: { items: ItemWithJoins[]; log
       {/* Always in the page: a live region added together with its text is often not read out */}
       <div
         aria-live="polite"
-        className="pointer-events-none fixed inset-x-0 bottom-20 z-50 mx-auto max-w-[430px] px-4"
+        className="pointer-events-none fixed inset-x-0 bottom-20 z-50 mx-auto max-w-[430px] px-4 md:bottom-6 md:left-52"
       >
         {toast && (
           <div className="pointer-events-auto flex items-center justify-between gap-3 rounded-lg bg-stone-800 py-1 pl-4 pr-1 text-sm text-white shadow-lg">

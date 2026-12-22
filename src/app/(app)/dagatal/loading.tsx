@@ -1,6 +1,6 @@
 export default function Loading() {
   return (
-    <div>
+    <div data-wide>
       <div className="sticky top-0 z-10 bg-white">
         <div className="flex items-center justify-between border-b border-stone-100 px-4 py-3">
           <div className="h-6 w-24 animate-pulse rounded bg-stone-100" />

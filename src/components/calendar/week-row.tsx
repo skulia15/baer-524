@@ -1,6 +1,11 @@
 import { plural } from '@/lib/booking-text'
 import { type CalendarWeek, SHARED_WEEK_NAMES } from '@/lib/calendar'
-import { getHouseholdFadedStyle, getHouseholdSharedStyle, getHouseholdStyle } from '@/lib/colors'
+import {
+  FREE_CLASS,
+  getHouseholdFadedStyle,
+  getHouseholdSharedStyle,
+  getHouseholdStyle,
+} from '@/lib/colors'
 import { formatWeekRange } from '@/lib/dates'
 import { weekHref } from '@/lib/rotation-year'
 import type { DayRelease, Household } from '@/types/db'
@@ -34,14 +39,20 @@ export function WeekRow({
   const takenBy = [...new Set(taken.map((r) => r.claimed_by_household_id))]
   const takenByName = takenBy.length === 1 ? households.get(takenBy[0] ?? '')?.name : undefined
 
-  const badges: string[] = []
+  const badges: { text: string; className: string }[] = []
   if (!isShared && free.length > 0) {
-    badges.push(free.length === 7 ? 'Laust' : plural(free.length, 'laus dagur', 'lausir dagar'))
+    badges.push({
+      text: free.length === 7 ? 'Laust' : plural(free.length, 'laus dagur', 'lausir dagar'),
+      className: FREE_CLASS,
+    })
   }
   if (!isShared && taken.length > 0) {
     const what =
       taken.length === 7 ? 'Frátekið' : plural(taken.length, 'frátekinn dagur', 'fráteknir dagar')
-    badges.push(takenByName ? `${what} – ${takenByName}` : what)
+    badges.push({
+      text: takenByName ? `${what} – ${takenByName}` : what,
+      className: 'bg-white/90 text-stone-900',
+    })
   }
 
   const color = household?.color ?? '#9ca3af'
@@ -75,10 +86,10 @@ export function WeekRow({
         {swappedFrom && <span className="block text-xs">↔ Skipti frá: {swappedFrom.name}</span>}
       </span>
       {badges.length > 0 && (
-        <span className="flex flex-col items-end gap-1 text-xs font-semibold text-stone-900">
+        <span className="flex flex-col items-end gap-1 text-xs font-semibold">
           {badges.map((b) => (
-            <span key={b} className="rounded-md bg-white/90 px-1.5 py-0.5 text-right">
-              {b}
+            <span key={b.text} className={`rounded-md px-1.5 py-0.5 text-right ${b.className}`}>
+              {b.text}
             </span>
           ))}
         </span>

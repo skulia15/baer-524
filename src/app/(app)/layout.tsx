@@ -8,9 +8,12 @@ export default async function AppLayout({ children }: { children: React.ReactNod
 
   return (
     <BannerProviderClient>
-      <div className="mx-auto min-h-screen max-w-[430px] bg-white">
+      <div className="mx-auto min-h-screen max-w-[430px] bg-white md:max-w-none md:pl-52">
         <Banner />
-        <main className="pb-16">{children}</main>
+        {/* On computers pages are a centred column, except those marked `data-wide` */}
+        <main className="mx-auto pb-16 md:max-w-2xl md:py-6 has-[[data-wide]]:md:max-w-none has-[[data-wide]]:md:py-0">
+          {children}
+        </main>
         <BottomTabsWrapper />
       </div>
     </BannerProviderClient>

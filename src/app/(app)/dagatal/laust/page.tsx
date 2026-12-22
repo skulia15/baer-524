@@ -1,4 +1,5 @@
 import { BackLink } from '@/components/ui/back-link'
+import { FREE_CLASS } from '@/lib/colors'
 import { formatDay, formatWeekRange } from '@/lib/dates'
 import { loadOpenDays } from '@/lib/open-days'
 import { rows } from '@/lib/query'
@@ -62,10 +63,7 @@ export default async function LausirDagarPage() {
               </div>
               <ul className="mt-2 flex flex-wrap gap-1.5">
                 {dates.map((d) => (
-                  <li
-                    key={d}
-                    className="rounded-full bg-orange-50 px-2.5 py-0.5 text-sm text-orange-800"
-                  >
+                  <li key={d} className={`rounded-full px-2.5 py-0.5 text-sm ${FREE_CLASS}`}>
                     {formatDay(d)}
                   </li>
                 ))}

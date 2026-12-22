@@ -30,7 +30,7 @@ export function Banner() {
   // Both regions are always in the page: screen readers only announce changes inside
   // regions they already know about.
   return (
-    <div className="fixed inset-x-0 top-0 z-50">
+    <div className="fixed inset-x-0 top-0 z-50 md:left-52">
       <output className="block">{!isError && content}</output>
       <div role="alert">{isError && content}</div>
     </div>

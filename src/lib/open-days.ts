@@ -1,6 +1,7 @@
 import 'server-only'
 import type { CalendarWeek } from '@/lib/calendar'
 import { today } from '@/lib/dates'
+import { type NextStay, nextStay } from '@/lib/next-stay'
 import { openReleases } from '@/lib/open-releases'
 import { rows } from '@/lib/query'
 import { rotationYear } from '@/lib/rotation-year'
@@ -39,4 +40,19 @@ export async function loadOpenDays(supabase: Supabase, householdId: string) {
     householdId,
     today: today(),
   }).sort((a, b) => a.week.week_start.localeCompare(b.week.week_start))
+}
+
+/** When the household next has the house, whichever year that is in */
+export async function loadNextStay(
+  supabase: Supabase,
+  householdId: string,
+): Promise<NextStay | null> {
+  const [weeks, releases] = await Promise.all([
+    upcomingWeeks(supabase),
+    supabase
+      .from('day_release')
+      .select('week_allocation_id, date, claimed_by_household_id')
+      .gte('date', today()),
+  ])
+  return nextStay({ weeks, releases: rows(releases) as DayRelease[], householdId, today: today() })
 }

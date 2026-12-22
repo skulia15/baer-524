@@ -33,6 +33,7 @@ it('on 2 January shows today inside the last week of the previous rotation year'
       households={[sigurjon]}
       currentHouseholdId="S"
       approvedSwaps={[]}
+      filter={null}
     />,
   )
 
@@ -42,4 +43,46 @@ it('on 2 January shows today inside the last week of the previous rotation year'
   expect(html).toContain('sunnudagur 3. janúar, Sigurjón, þín vika, laust')
   expect(html).toContain('föstudagur 1. janúar, Sigurjón, þín vika, liðinn, Nýársdagur')
   expect(html.match(/vika\/53\?ar=2026/g)).toHaveLength(6)
+})
+
+it('draws one bar per stay, named after whoever has the days', () => {
+  const maggi = { id: 'M', house_id: 'H', name: 'Maggi', color: '#2060c8' }
+  const claimed = (date: string) => ({
+    id: date,
+    week_allocation_id: 'w50',
+    date,
+    status: 'claimed' as const,
+    claimed_by_household_id: 'M',
+  })
+  const html = renderToStaticMarkup(
+    <CalendarGridView
+      year={2026}
+      today="2026-12-01"
+      weeks={[
+        {
+          id: 'w50',
+          year_id: 'y26',
+          year: 2026,
+          week_number: 50,
+          week_start: '2026-12-10',
+          week_end: '2026-12-16',
+          type: 'household',
+          household_id: 'S',
+        },
+      ]}
+      releases={[claimed('2026-12-12'), claimed('2026-12-13')]}
+      households={[sigurjon, maggi]}
+      currentHouseholdId="M"
+      approvedSwaps={[]}
+      filter={null}
+    />,
+  )
+
+  // Thu–Fri Sigurjón, Sat–Sun Maggi, then Mon–Wed Sigurjón on the next row
+  const bars = [...html.matchAll(/style="width:(\d+)%"><span[^>]*>([^<]+)</g)]
+  expect(bars.map(([, width, name]) => [name, width])).toEqual([
+    ['Sigurjón', '200'],
+    ['Maggi', '200'],
+    ['Sigurjón', '300'],
+  ])
 })
