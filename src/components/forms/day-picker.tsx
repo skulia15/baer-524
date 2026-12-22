@@ -1,64 +1,58 @@
 'use client'
 
 import { formatDay } from '@/lib/dates'
+import type { DayNotes } from '@/lib/day-notes'
 
 interface DayPickerProps {
+  /** Names the group for screen readers */
+  label: string
   days: string[]
-  disabledDays?: string[]
+  /** Days with a note can't be changed; the note says why */
+  notes?: DayNotes
   onChange: (selected: string[]) => void
   value: string[]
 }
 
-export function DayPicker({ days, disabledDays = [], onChange, value }: DayPickerProps) {
-  const allEnabled = days.filter((d) => !disabledDays.includes(d))
-  const allSelected = allEnabled.length > 0 && allEnabled.every((d) => value.includes(d))
+export function DayPicker({ label, days, notes = {}, onChange, value }: DayPickerProps) {
+  const selectable = days.filter((d) => !notes[d])
+  const locked = value.filter((d) => notes[d])
+  const allSelected = selectable.every((d) => value.includes(d))
 
-  const toggle = (day: string) => {
-    if (value.includes(day)) {
-      onChange(value.filter((d) => d !== day))
-    } else {
-      onChange([...value, day])
-    }
-  }
-
-  const toggleAll = () => {
-    if (allSelected) {
-      onChange([])
-    } else {
-      onChange(allEnabled)
-    }
-  }
+  const toggle = (day: string) =>
+    onChange(value.includes(day) ? value.filter((d) => d !== day) : [...value, day])
 
   return (
-    <div>
+    <fieldset>
+      <legend className="sr-only">{label}</legend>
       <div className="divide-y divide-stone-100">
-        {days.map((day) => {
-          const disabled = disabledDays.includes(day)
-          const checked = value.includes(day)
-          return (
-            <label
-              key={day}
-              className={`flex items-center gap-3 py-3 ${disabled ? 'opacity-40' : 'cursor-pointer'}`}
-            >
-              <input
-                type="checkbox"
-                checked={checked}
-                disabled={disabled}
-                onChange={() => !disabled && toggle(day)}
-                className="h-4 w-4 rounded border-stone-300 accent-green-700"
-              />
-              <span className="text-sm text-stone-800">{formatDay(new Date(day))}</span>
-            </label>
-          )
-        })}
+        {days.map((day) => (
+          <label
+            key={day}
+            className={`flex min-h-12 items-center gap-3 text-base ${
+              notes[day] ? 'text-stone-600' : 'cursor-pointer text-stone-800'
+            }`}
+          >
+            <input
+              type="checkbox"
+              checked={value.includes(day)}
+              disabled={!!notes[day]}
+              onChange={() => toggle(day)}
+              className="h-5 w-5 rounded border-stone-300 accent-green-700"
+            />
+            {formatDay(day)}
+            {notes[day] && <span className="ml-auto text-sm">{notes[day]}</span>}
+          </label>
+        ))}
       </div>
-      <button
-        type="button"
-        onClick={toggleAll}
-        className="mt-3 text-sm font-medium text-green-700 underline underline-offset-2"
-      >
-        {allSelected ? 'Afvelja alla' : 'Velja alla'}
-      </button>
-    </div>
+      {selectable.length > 1 && (
+        <button
+          type="button"
+          onClick={() => onChange([...locked, ...(allSelected ? [] : selectable)])}
+          className="mt-1 min-h-11 text-sm font-medium text-green-700 underline underline-offset-2"
+        >
+          {allSelected ? 'Afvelja alla' : 'Velja alla'}
+        </button>
+      )}
+    </fieldset>
   )
 }

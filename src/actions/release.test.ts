@@ -9,14 +9,12 @@ vi.mock('@/lib/supabase/service', () => ({
 }))
 
 import { createClient } from '@/lib/supabase/server'
-import { createServiceClient } from '@/lib/supabase/service'
 import type { FakeDb } from '@/test/fake-supabase'
 import { useDb } from '@/test/use-db'
 import { HH, USER, WEEK, WEEK10_DAYS, world } from '@/test/world'
 import { releaseDays, retractRelease, setDayPlans } from './release'
 
 type MockSupabase = ReturnType<typeof createClient> extends Promise<infer T> ? T : never
-type ServiceClient = ReturnType<typeof createServiceClient>
 
 function makeChain(singleData: unknown) {
   // Use a real Promise as base so `await chain` works without needing a manual `then` property
@@ -138,18 +136,25 @@ describe('retractRelease', () => {
     expect(result.error).toBe('Ekki innskráður')
   })
 
-  it('deletes own unclaimed releases', async () => {
-    const db = world(USER.headA)
-    db.tables.day_release = [
-      { id: 'dr-1', week_allocation_id: WEEK.a10, date: WEEK10_DAYS[0], status: 'released' },
-      { id: 'dr-2', week_allocation_id: WEEK.a10, date: WEEK10_DAYS[1], status: 'released' },
-    ]
-    vi.mocked(createClient).mockResolvedValue(db.client() as unknown as MockSupabase)
-    vi.mocked(createServiceClient).mockReturnValue(db.client('service') as unknown as ServiceClient)
+  it('tells people whose requests fell away', async () => {
+    const db = useDb(world(USER.headA))
+    db.rpcResults.retract_release = {
+      status: 'ok',
+      cancelled: [{ id: 'req-b', type: 'request', created_by: USER.headB }],
+    }
 
-    const result = await retractRelease(['dr-1'])
-    expect(result).toEqual({ success: true })
-    expect(db.rows('day_release').map((r) => r.id)).toEqual(['dr-2'])
+    expect(await retractRelease(['dr-1'])).toEqual({ success: true })
+    expect(db.rpcCalls[0].args).toEqual({ p_days: ['dr-1'], p_household: HH.A })
+    expect(db.rows('notification')).toMatchObject([
+      { user_id: USER.headB, type: 'auto_cancelled', reference_id: 'req-b' },
+    ])
+  })
+
+  it('is for heads only, like releasing', async () => {
+    process.env.ADMIN_EMAIL = 'someone@else.is'
+    const db = useDb(world(USER.memberA))
+    expect((await retractRelease(['dr-1'])).error).toContain('Aðeins eigendur')
+    expect(db.rpcCalls).toHaveLength(0)
   })
 })
 
@@ -161,6 +166,60 @@ describe('releaseDays — validation', () => {
 
     expect(result.error).toBe('Dagar verða að vera innan vikunnar')
     expect(db.rows('day_release')).toHaveLength(0)
+  })
+})
+
+describe('releaseDays — some days already out', () => {
+  it('releases the rest and names the family in the notification', async () => {
+    const db = useDb(world(USER.headA))
+    db.tables.day_release = [
+      {
+        id: 'taken',
+        week_allocation_id: WEEK.a10,
+        date: WEEK10_DAYS[0],
+        status: 'claimed',
+        claimed_by_household_id: HH.B,
+      },
+    ]
+
+    expect(await releaseDays(WEEK.a10, WEEK10_DAYS)).toEqual({ success: true })
+    expect(db.rows('day_release')).toHaveLength(7)
+    expect(db.rows('day_release')[0].status).toBe('claimed')
+    expect(db.rows('notification')[0].message).toBe('A losaði 6 daga í viku 10')
+    expect((await releaseDays(WEEK.a10, WEEK10_DAYS)).error).toContain('þegar lausir')
+  })
+
+  it('rejects past days', async () => {
+    const db = useDb(world(USER.headA))
+    vi.setSystemTime(new Date('2026-03-07T12:00:00Z'))
+    expect((await releaseDays(WEEK.a10, WEEK10_DAYS)).error).toContain('liðna')
+    expect(db.rows('day_release')).toHaveLength(0)
+  })
+})
+
+describe('setDayPlans — own week', () => {
+  it('keeps the saved days when saving new ones fails', async () => {
+    const db = useDb(world(USER.headA))
+    await setDayPlans(WEEK.a10, [WEEK10_DAYS[0]])
+    db.failures['day_plan.upsert'] = 'connection lost'
+
+    expect((await setDayPlans(WEEK.a10, [WEEK10_DAYS[1]])).error).toBeDefined()
+    expect(db.rows('day_plan').map((p) => p.date)).toEqual([WEEK10_DAYS[0]])
+  })
+
+  it('rejects days another family has taken', async () => {
+    const db = useDb(world(USER.headA))
+    db.tables.day_release = [
+      { id: 'c', week_allocation_id: WEEK.a10, date: WEEK10_DAYS[0], status: 'claimed' },
+    ]
+    expect((await setDayPlans(WEEK.a10, WEEK10_DAYS)).error).toContain('Önnur fjölskylda')
+    expect(db.rows('day_plan')).toHaveLength(0)
+  })
+
+  it('rejects days outside the week', async () => {
+    const db = useDb(world(USER.headA))
+    expect((await setDayPlans(WEEK.a10, ['2030-01-01'])).error).toContain('innan vikunnar')
+    expect(db.rows('day_plan')).toHaveLength(0)
   })
 })
 

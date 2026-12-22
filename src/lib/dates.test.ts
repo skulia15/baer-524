@@ -124,3 +124,12 @@ describe('weekDates', () => {
     ])
   })
 })
+
+describe('date-only strings', () => {
+  it('show the written day west of Iceland too', () => {
+    const tz = process.env.TZ
+    process.env.TZ = 'America/New_York'
+    expect(formatDay('2026-12-24')).toBe('Fim 24. des')
+    process.env.TZ = tz
+  })
+})

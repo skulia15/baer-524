@@ -9,7 +9,6 @@ vi.mock('@/lib/email', async (importOriginal) => ({
 }))
 
 import { createClient } from '@/lib/supabase/server'
-import type { FakeDb } from '@/test/fake-supabase'
 import { useDb } from '@/test/use-db'
 import { HH, USER, WEEK, WEEK10_DAYS, WEEK11_DAYS, world } from '@/test/world'
 import { approveSwap, cancelSwap, createSwap, declineSwap } from './swap'
@@ -30,14 +29,6 @@ function pendingSwap(daysA: string[], daysB: string[]) {
     created_by: USER.headA,
   }
 }
-
-const owner = (db: FakeDb, allocId: string) =>
-  db.rows('week_allocation').find((w) => w.id === allocId)?.household_id
-const claims = (db: FakeDb) =>
-  db
-    .rows('day_release')
-    .filter((r) => r.status === 'claimed')
-    .map((r) => [r.week_allocation_id, r.date, r.claimed_by_household_id])
 
 function mockUnauthenticated() {
   const supabase = {
@@ -135,65 +126,26 @@ describe('cancelSwap', () => {
 })
 
 describe('approveSwap — final approval by other head', () => {
-  it('partial swap transfers only the chosen days and keeps week ownership', async () => {
-    const db = useDb(world(USER.headB))
-    db.tables.swap_proposal = [pendingSwap(WEEK10_DAYS.slice(0, 2), WEEK11_DAYS.slice(3, 5))]
-
-    const result = await approveSwap('swap-1')
-
-    expect(result).toEqual({ success: true })
-    expect(owner(db, WEEK.a10)).toBe(HH.A)
-    expect(owner(db, WEEK.b11)).toBe(HH.B)
-    expect(claims(db)).toEqual([
-      [WEEK.a10, WEEK10_DAYS[0], HH.B],
-      [WEEK.a10, WEEK10_DAYS[1], HH.B],
-      [WEEK.b11, WEEK11_DAYS[3], HH.A],
-      [WEEK.b11, WEEK11_DAYS[4], HH.A],
-    ])
-    expect(db.rows('swap_proposal')[0].status).toBe('approved')
-  })
-
-  it('full-week swap on both sides moves week ownership', async () => {
+  it('tells the sender once the swap has gone through', async () => {
     const db = useDb(world(USER.headB))
     db.tables.swap_proposal = [pendingSwap(WEEK10_DAYS, WEEK11_DAYS)]
 
-    const result = await approveSwap('swap-1')
-
-    expect(result).toEqual({ success: true })
-    expect(owner(db, WEEK.a10)).toBe(HH.B)
-    expect(owner(db, WEEK.b11)).toBe(HH.A)
-    expect(claims(db)).toEqual([])
+    expect(await approveSwap('swap-1')).toEqual({ success: true })
+    expect(db.rpcCalls).toEqual([
+      { name: 'approve_swap', args: { p_swap: 'swap-1', p_household: HH.B } },
+    ])
+    expect(db.rows('notification')).toMatchObject([
+      { user_id: USER.headA, type: 'swap_resolved', reference_id: 'swap-1' },
+    ])
   })
 
-  it('full week for part of a week is a day-level transfer', async () => {
+  it('reports a refused swap and notifies nobody', async () => {
     const db = useDb(world(USER.headB))
-    db.tables.swap_proposal = [pendingSwap(WEEK10_DAYS, WEEK11_DAYS.slice(0, 3))]
+    db.tables.swap_proposal = [pendingSwap(WEEK10_DAYS, WEEK11_DAYS)]
+    db.rpcResults.approve_swap = { status: 'week_moved' }
 
-    await approveSwap('swap-1')
-
-    expect(owner(db, WEEK.a10)).toBe(HH.A)
-    expect(owner(db, WEEK.b11)).toBe(HH.B)
-    expect(claims(db)).toHaveLength(10)
-  })
-
-  it('refuses when a swapped day has already been claimed by someone else', async () => {
-    const db = useDb(world(USER.headB))
-    db.tables.swap_proposal = [pendingSwap([WEEK10_DAYS[0]], [WEEK11_DAYS[0]])]
-    db.tables.day_release = [
-      {
-        id: 'dr-claimed',
-        week_allocation_id: WEEK.a10,
-        date: WEEK10_DAYS[0],
-        status: 'claimed',
-        claimed_by_household_id: HH.C,
-      },
-    ]
-
-    const result = await approveSwap('swap-1')
-
-    expect(result.error).toBe('Einn eða fleiri dagar eru þegar teknir')
-    expect(claims(db)).toEqual([[WEEK.a10, WEEK10_DAYS[0], HH.C]])
-    expect(db.rows('swap_proposal')[0].status).toBe('pending_other_head')
+    expect((await approveSwap('swap-1')).error).toContain('skipt um eiganda')
+    expect(db.rows('notification')).toHaveLength(0)
   })
 })
 
@@ -205,6 +157,28 @@ describe('createSwap — validation', () => {
 
     expect(result.error).toBe('Dagar verða að vera innan viðkomandi viku')
     expect(db.rows('swap_proposal')).toHaveLength(0)
+  })
+
+  it('rejects past days and days someone else already has', async () => {
+    const db = useDb(world(USER.headA))
+    db.tables.day_release = [
+      { id: 'c', week_allocation_id: WEEK.b11, date: WEEK11_DAYS[0], status: 'claimed' },
+    ]
+    const swap = (a: string, b: string) => createSwap(WEEK.a10, [a], WEEK.b11, [b])
+
+    expect((await swap(WEEK10_DAYS[0], WEEK11_DAYS[0])).error).toContain('þegar teknir')
+    vi.setSystemTime(new Date('2026-03-07T12:00:00Z'))
+    expect((await swap(WEEK10_DAYS[0], WEEK11_DAYS[1])).error).toContain('liðnum')
+    expect(await swap(WEEK10_DAYS[2], WEEK11_DAYS[1])).toEqual({ success: true })
+  })
+
+  it('rejects shared weeks, even when they have an owner', async () => {
+    const db = useDb(world(USER.headA))
+    Object.assign(db.rows('week_allocation').find((w) => w.id === WEEK.b11) ?? {}, {
+      type: 'shared_spring',
+    })
+    const result = await createSwap(WEEK.a10, [WEEK10_DAYS[0]], WEEK.b11, [WEEK11_DAYS[0]])
+    expect(result.error).toContain('sameiginlegum')
   })
 
   it('rejects swapping with a week that has no other owning household', async () => {

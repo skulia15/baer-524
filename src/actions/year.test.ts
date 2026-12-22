@@ -68,16 +68,25 @@ describe('saveRotation', () => {
     const result = await saveRotation(YEAR_ID, [HH.C, HH.A, HH.B])
 
     expect(result).toEqual({ success: true })
-    const order = (year: number) => db.rows('year').find((y) => y.year === year)?.rotation_order
-    expect(order(2026)).toEqual([HH.C, HH.A, HH.B])
-    expect(order(2027)).toEqual([HH.A, HH.B, HH.C])
-    // 2027 has 51 owned weeks: with A,B,C it ends on C, so 2028 starts with A
-    expect(order(2028)).toEqual([HH.A, HH.B, HH.C])
-    const y2027 = db.rows('year').find((y) => y.year === 2027)
-    const firstWeek = db
-      .rows('week_allocation')
-      .find((w) => w.year_id === y2027?.id && w.week_number === 1)
-    expect(firstWeek?.household_id).toBe(HH.A)
+    const saved = db.rpcCalls[0].args.p_years as {
+      id: string
+      rotation_order: string[]
+      weeks: { week_number: number; household_id: string }[]
+    }[]
+    // 2028 is left alone: 2027 has 51 owned weeks, so with A,B,C it ends on C and 2028
+    // still starts with A, as it did before
+    expect(saved.map((y) => [y.id, y.rotation_order])).toEqual([
+      [YEAR_ID, [HH.C, HH.A, HH.B]],
+      [db.rows('year')[1].id, [HH.A, HH.B, HH.C]],
+      ...saved.slice(2).map((y) => [db.rows('year')[2].id, [HH.A, HH.B, HH.C]]),
+    ])
+    expect(saved[1].weeks[0]).toMatchObject({ week_number: 1, household_id: HH.A })
+  })
+
+  it('changes nothing when the order is the same, so bookings survive', async () => {
+    const db = useDb(world(USER.headA))
+    expect((await saveRotation(YEAR_ID, [HH.A, HH.B, HH.C])).error).toBe('Röðin er óbreytt')
+    expect(db.rpcCalls).toHaveLength(0)
   })
 
   it('rejects an order that is not a permutation of the households', async () => {

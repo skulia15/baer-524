@@ -1,7 +1,7 @@
 'use client'
 
-import type { ReactNode } from 'react'
 import { BannerContext, useBannerState } from '@/hooks/use-banner'
+import type { ReactNode } from 'react'
 
 export function BannerProviderClient({ children }: { children: ReactNode }) {
   const bannerState = useBannerState()

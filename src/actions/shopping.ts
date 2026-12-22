@@ -1,10 +1,14 @@
 'use server'
 
+import { dbError } from '@/lib/errors'
+import type { ActionResult } from '@/lib/result'
 import { createClient } from '@/lib/supabase/server'
 
-export async function addShoppingItem(
-  name: string,
-): Promise<{ success: true } | { error: string }> {
+export async function addShoppingItem(name: string): Promise<ActionResult> {
+  const trimmed = name.trim()
+  if (!trimmed) return { error: 'Skrifaðu hvað vantar' }
+  if (trimmed.length > 100) return { error: 'Heitið má mest vera 100 stafir' }
+
   const supabase = await createClient()
   const {
     data: { user },
@@ -21,14 +25,13 @@ export async function addShoppingItem(
   const household = profile.household as unknown as { house_id: string } | null
   if (!household) return { error: 'Heimili ekki fundið' }
 
-  const trimmed = name.trim()
   const { error } = await supabase.from('shopping_item').insert({
     house_id: household.house_id,
     name: trimmed,
     reported_by_household_id: profile.household_id as string,
     created_by: user.id,
   })
-  if (error) return { error: error.message }
+  if (error) return dbError('shopping', error)
 
   await supabase.from('shopping_item_log').insert({
     house_id: household.house_id,
@@ -41,7 +44,7 @@ export async function addShoppingItem(
   return { success: true }
 }
 
-export async function markAsBought(id: string): Promise<{ success: true } | { error: string }> {
+export async function markAsBought(id: string): Promise<ActionResult> {
   const supabase = await createClient()
   const {
     data: { user },
@@ -68,7 +71,7 @@ export async function markAsBought(id: string): Promise<{ success: true } | { er
       bought_by: user.id,
     })
     .eq('id', id)
-  if (error) return { error: error.message }
+  if (error) return dbError('shopping', error)
 
   if (item) {
     await supabase.from('shopping_item_log').insert({
@@ -83,7 +86,7 @@ export async function markAsBought(id: string): Promise<{ success: true } | { er
   return { success: true }
 }
 
-export async function unmarkAsBought(id: string): Promise<{ success: true } | { error: string }> {
+export async function unmarkAsBought(id: string): Promise<ActionResult> {
   const supabase = await createClient()
   const {
     data: { user },
@@ -100,7 +103,7 @@ export async function unmarkAsBought(id: string): Promise<{ success: true } | { 
     .from('shopping_item')
     .update({ bought_at: null, bought_by_household_id: null, bought_by: null })
     .eq('id', id)
-  if (error) return { error: error.message }
+  if (error) return dbError('shopping', error)
 
   if (item) {
     const { data: logEntry } = await supabase
@@ -120,9 +123,7 @@ export async function unmarkAsBought(id: string): Promise<{ success: true } | { 
   return { success: true }
 }
 
-export async function deleteShoppingItem(
-  id: string,
-): Promise<{ success: true } | { error: string }> {
+export async function deleteShoppingItem(id: string): Promise<ActionResult> {
   const supabase = await createClient()
   const {
     data: { user },
@@ -139,10 +140,13 @@ export async function deleteShoppingItem(
   const household = profile.household as unknown as { house_id: string } | null
   if (!household) return { error: 'Heimili ekki fundið' }
 
-  const { data: item } = await supabase.from('shopping_item').select('name').eq('id', id).single()
-
-  const { error } = await supabase.from('shopping_item').delete().eq('id', id)
-  if (error) return { error: error.message }
+  const { data: deleted, error } = await supabase
+    .from('shopping_item')
+    .delete()
+    .eq('id', id)
+    .select('name')
+  const item = deleted?.[0]
+  if (error) return dbError('shopping', error)
 
   if (item) {
     await supabase.from('shopping_item_log').insert({

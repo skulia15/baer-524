@@ -1,6 +1,8 @@
 'use server'
 
 import { isAdmin } from '@/lib/admin'
+import { appUrl } from '@/lib/email'
+import { dbError } from '@/lib/errors'
 import { INVITE_TTL_DAYS, signInviteToken } from '@/lib/invite'
 import { createClient } from '@/lib/supabase/server'
 import { createServiceClient } from '@/lib/supabase/service'
@@ -21,11 +23,10 @@ async function createInviteUrl(
     })
     .select('id')
     .single()
-  if (error || !invite) return { error: error?.message ?? 'Ekki tókst að búa til boðshlekk' }
+  if (error || !invite) return dbError('createInvite', error)
 
   const token = await signInviteToken(householdId, invite.id)
-  const base = (process.env.NEXT_PUBLIC_APP_URL ?? 'https://baer524.vercel.app').replace(/\/$/, '')
-  return { url: `${base}/signup?token=${token}` }
+  return { url: appUrl(`/signup?token=${token}`) }
 }
 
 export async function adminGenerateInviteLink(

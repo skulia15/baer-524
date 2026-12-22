@@ -6,9 +6,13 @@ import {
   markAsBought,
   unmarkAsBought,
 } from '@/actions/shopping'
+import { FormError, inputClass } from '@/components/ui/form-fields'
+import { callAction } from '@/lib/call-action'
 import { formatRelativeTime } from '@/lib/dates'
+import type { ActionResult } from '@/lib/result'
+import { Trash2 } from 'lucide-react'
 import { useRouter } from 'next/navigation'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useState, useTransition } from 'react'
 
 type ItemWithJoins = {
   id: string
@@ -26,246 +30,251 @@ type LogEntry = {
   user_name: string | null
 }
 
+type Toast = {
+  name: string
+  text: string
+  undoLabel: string
+  undo: () => Promise<ActionResult>
+}
+
 const ACTION_LABEL: Record<LogEntry['action'], string> = {
   added: 'bætti við',
   bought: 'keypti',
   deleted: 'eyddi',
 }
 
-const UNDO_DELAY_MS = 5000
+const TOAST_MS = 7000
+
+const sectionTitleClass =
+  'px-4 pt-3 pb-1 text-xs font-semibold uppercase tracking-wide text-stone-600'
+
+/**
+ * Runs an action and then reloads the list. `pending` lasts until the new list is on
+ * screen, so a button cannot be pressed again on a row that is about to change.
+ */
+function useListAction(onError: (message: string) => void) {
+  const router = useRouter()
+  const [pending, startTransition] = useTransition()
+
+  function run(action: () => Promise<ActionResult>, onSuccess?: () => void) {
+    if (pending) return
+    onError('')
+    startTransition(async () => {
+      const result = await callAction(action)
+      // Updates after an await need their own transition to count towards `pending`
+      startTransition(() => {
+        if (result.error) return onError(result.error)
+        onSuccess?.()
+        router.refresh()
+      })
+    })
+  }
+
+  return [pending, run] as const
+}
 
 export function ShoppingListClient({ items, log }: { items: ItemWithJoins[]; log: LogEntry[] }) {
-  const router = useRouter()
   const [newItem, setNewItem] = useState('')
-  const [adding, setAdding] = useState(false)
-  const [buyingId, setBuyingId] = useState<string | null>(null)
   const [error, setError] = useState('')
-  const [boughtToast, setBoughtToast] = useState<{ id: string; name: string } | null>(null)
-  const boughtTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const [pendingDelete, setPendingDelete] = useState<{ id: string; name: string } | null>(null)
-  const deleteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-
-  const commitDelete = useCallback(
-    async (id: string) => {
-      setPendingDelete(null)
-      const result = await deleteShoppingItem(id)
-      if ('error' in result) setError(result.error)
-      else router.refresh()
-    },
-    [router],
-  )
+  const [toast, setToast] = useState<Toast | null>(null)
+  const [adding, runAdd] = useListAction(setError)
+  const [undoing, runUndo] = useListAction(setError)
 
   useEffect(() => {
-    return () => {
-      if (boughtTimerRef.current) clearTimeout(boughtTimerRef.current)
-      if (deleteTimerRef.current) clearTimeout(deleteTimerRef.current)
-    }
-  }, [])
+    if (!toast) return
+    const timer = setTimeout(() => setToast(null), TOAST_MS)
+    return () => clearTimeout(timer)
+  }, [toast])
 
   const pending = items.filter((i) => !i.bought_at)
   const bought = items.filter((i) => i.bought_at)
 
-  async function handleAdd(e: React.FormEvent) {
+  function handleAdd(e: React.FormEvent) {
     e.preventDefault()
-    if (!newItem.trim()) return
-    setAdding(true)
-    setError('')
-    const result = await addShoppingItem(newItem.trim())
-    if ('error' in result) {
-      setError(result.error)
-    } else {
-      setNewItem('')
-      router.refresh()
-    }
-    setAdding(false)
-  }
-
-  async function handleMarkBought(id: string, name: string) {
-    setBuyingId(id)
-    const result = await markAsBought(id)
-    if ('error' in result) {
-      setError(result.error)
-    } else {
-      if (boughtTimerRef.current) clearTimeout(boughtTimerRef.current)
-      setBoughtToast({ id, name })
-      boughtTimerRef.current = setTimeout(() => setBoughtToast(null), 5000)
-      router.refresh()
-    }
-    setBuyingId(null)
-  }
-
-  async function handleUndoBought() {
-    if (!boughtToast) return
-    const { id } = boughtToast
-    setBoughtToast(null)
-    if (boughtTimerRef.current) clearTimeout(boughtTimerRef.current)
-    const result = await unmarkAsBought(id)
-    if ('error' in result) setError(result.error)
-    else router.refresh()
-  }
-
-  function handleDelete(id: string, name: string) {
-    // If there's already a pending delete, commit it immediately
-    if (pendingDelete && deleteTimerRef.current) {
-      clearTimeout(deleteTimerRef.current)
-      commitDelete(pendingDelete.id)
-    }
-
-    setPendingDelete({ id, name })
-    deleteTimerRef.current = setTimeout(() => {
-      commitDelete(id)
-    }, UNDO_DELAY_MS)
+    if (newItem.trim())
+      runAdd(
+        () => addShoppingItem(newItem),
+        () => setNewItem(''),
+      )
   }
 
   function handleUndo() {
-    if (deleteTimerRef.current) {
-      clearTimeout(deleteTimerRef.current)
-      deleteTimerRef.current = null
-    }
-    setPendingDelete(null)
+    if (!toast) return
+    setToast(null)
+    runUndo(toast.undo)
   }
 
   return (
-    <div>
-      {/* Add form */}
+    <div className={toast ? 'pb-20' : undefined}>
       <form onSubmit={handleAdd} className="flex gap-2 border-b border-stone-100 px-4 py-3">
         <input
           type="text"
+          aria-label="Hvað vantar?"
+          placeholder="Hvað vantar?"
+          enterKeyHint="done"
+          autoComplete="off"
           value={newItem}
           onChange={(e) => setNewItem(e.target.value)}
-          placeholder="Vara..."
-          className="min-w-0 flex-1 rounded-lg border border-stone-200 px-3 py-2 text-sm outline-none focus:border-green-600 focus:ring-1 focus:ring-green-600"
+          className={inputClass}
         />
         <button
           type="submit"
           disabled={adding || !newItem.trim()}
-          className="rounded-lg bg-green-700 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-green-800 disabled:opacity-50"
+          className="min-h-11 shrink-0 rounded-lg bg-green-700 px-4 text-sm font-medium text-white transition-colors hover:bg-green-800 disabled:opacity-50"
         >
-          {adding ? '...' : 'Bæta við'}
+          {adding ? 'Bætir við…' : 'Bæta við'}
         </button>
       </form>
 
       {error && (
-        <p className="mx-4 mt-2 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>
+        <div className="mx-4 mt-2">
+          <FormError>{error}</FormError>
+        </div>
       )}
 
-      {/* Pending items */}
+      {items.length === 0 && (
+        <p className="px-4 py-8 text-center text-sm text-stone-600">Ekkert á listanum</p>
+      )}
+
       {pending.length > 0 && (
-        <div>
-          <p className="px-4 pt-3 pb-1 text-xs font-semibold uppercase tracking-wide text-stone-400">
-            Vantar
-          </p>
-          <div className="divide-y divide-stone-100">
+        <section>
+          <h2 className={sectionTitleClass}>Vantar</h2>
+          <ul className="divide-y divide-stone-100">
             {pending.map((item) => (
-              <div key={item.id} className="flex items-center gap-3 px-4 py-3">
-                <div className="min-w-0 flex-1">
-                  <p className="text-sm font-medium text-stone-900">{item.name}</p>
-                  {item.reported_by_name && (
-                    <p className="text-xs text-stone-400">Tilkynnt af: {item.reported_by_name}</p>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => handleMarkBought(item.id, item.name)}
-                  disabled={buyingId === item.id}
-                  className="shrink-0 rounded-lg border border-green-200 bg-green-50 px-3 py-1.5 text-xs font-medium text-green-700 transition-colors hover:bg-green-100 disabled:opacity-50"
-                >
-                  {buyingId === item.id ? '...' : 'Keypt'}
-                </button>
-              </div>
+              <ItemRow key={item.id} item={item} onError={setError} onDone={setToast} />
             ))}
-          </div>
-        </div>
+          </ul>
+        </section>
       )}
 
-      {pending.length === 0 && bought.length === 0 && (
-        <p className="px-4 py-8 text-center text-sm text-stone-400">Engar vörur á lista</p>
-      )}
-
-      {/* Bought items */}
       {bought.length > 0 && (
-        <div className="mt-2">
-          <p className="px-4 pt-3 pb-1 text-xs font-semibold uppercase tracking-wide text-stone-400">
-            Keypt
-          </p>
-          <div className="divide-y divide-stone-100">
-            {bought
-              .filter((item) => item.id !== pendingDelete?.id)
-              .map((item) => (
-                <div key={item.id} className="flex items-center gap-3 px-4 py-3 opacity-60">
-                  <div className="min-w-0 flex-1">
-                    <p className="text-sm text-stone-500 line-through">{item.name}</p>
-                    <p className="text-xs text-stone-400">
-                      {item.bought_by_name ? `Keypt af: ${item.bought_by_name} · ` : ''}
-                      {item.bought_at ? formatRelativeTime(item.bought_at) : ''}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleDelete(item.id, item.name)}
-                    className="shrink-0 rounded-lg border border-stone-200 px-3 py-1.5 text-xs font-medium text-stone-500 transition-colors hover:bg-stone-100"
-                  >
-                    Eyða
-                  </button>
-                </div>
-              ))}
-          </div>
-        </div>
+        <section className="mt-2">
+          <h2 className={sectionTitleClass}>Keypt</h2>
+          <ul className="divide-y divide-stone-100">
+            {bought.map((item) => (
+              <ItemRow key={item.id} item={item} onError={setError} onDone={setToast} />
+            ))}
+          </ul>
+        </section>
       )}
 
-      {/* Activity log */}
       {log.length > 0 && (
-        <div className="mt-4 border-t border-stone-100">
-          <p className="px-4 pt-3 pb-1 text-xs font-semibold uppercase tracking-wide text-stone-400">
-            Saga
-          </p>
-          <div className="divide-y divide-stone-50">
+        <section className="mt-4 border-t border-stone-100">
+          <h2 className={sectionTitleClass}>Saga</h2>
+          <ul className="divide-y divide-stone-50">
             {log.map((entry) => (
-              <div key={entry.id} className="flex items-baseline justify-between px-4 py-2">
-                <p className="text-sm text-stone-600">
-                  <span className="font-medium">{entry.user_name ?? '—'}</span>{' '}
+              <li key={entry.id} className="flex items-baseline justify-between gap-3 px-4 py-2">
+                <p className="min-w-0 wrap-anywhere text-sm text-stone-700">
+                  <span className="font-medium">{entry.user_name ?? 'Fyrrverandi notandi'}</span>{' '}
                   {ACTION_LABEL[entry.action]} <span className="italic">{entry.item_name}</span>
                 </p>
-                <p className="ml-3 shrink-0 text-xs text-stone-400">
+                <p className="shrink-0 text-xs text-stone-600" suppressHydrationWarning>
                   {formatRelativeTime(entry.created_at)}
                 </p>
-              </div>
+              </li>
             ))}
+          </ul>
+        </section>
+      )}
+
+      {/* Always in the page: a live region added together with its text is often not read out */}
+      <div
+        aria-live="polite"
+        className="pointer-events-none fixed inset-x-0 bottom-20 z-50 mx-auto max-w-[430px] px-4"
+      >
+        {toast && (
+          <div className="pointer-events-auto flex items-center justify-between gap-3 rounded-lg bg-stone-800 py-1 pl-4 pr-1 text-sm text-white shadow-lg">
+            <p className="line-clamp-2 min-w-0 wrap-anywhere">
+              <span className="font-medium">{toast.name}</span> {toast.text}
+            </p>
+            <button
+              type="button"
+              onClick={handleUndo}
+              disabled={undoing}
+              className="min-h-11 shrink-0 rounded-md px-3 font-semibold text-green-300 hover:text-green-200"
+            >
+              {toast.undoLabel}
+            </button>
           </div>
-        </div>
-      )}
-
-      {/* Undo bought toast */}
-      {boughtToast && (
-        <div className="fixed bottom-20 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-lg bg-stone-800 px-4 py-3 text-sm text-white shadow-lg">
-          <span>
-            Keypt: <span className="font-medium">{boughtToast.name}</span>
-          </span>
-          <button
-            type="button"
-            onClick={handleUndoBought}
-            className="font-semibold text-green-400 transition-colors hover:text-green-300"
-          >
-            Afturkalla
-          </button>
-        </div>
-      )}
-
-      {/* Undo delete toast */}
-      {pendingDelete && (
-        <div className="fixed bottom-6 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-lg bg-stone-800 px-4 py-3 text-sm text-white shadow-lg">
-          <span>
-            <span className="font-medium">{pendingDelete.name}</span> eytt
-          </span>
-          <button
-            type="button"
-            onClick={handleUndo}
-            className="font-semibold text-green-400 transition-colors hover:text-green-300"
-          >
-            Afturkalla
-          </button>
-        </div>
-      )}
+        )}
+      </div>
     </div>
+  )
+}
+
+function ItemRow({
+  item,
+  onError,
+  onDone,
+}: {
+  item: ItemWithJoins
+  onError: (message: string) => void
+  onDone: (toast: Toast) => void
+}) {
+  const [pending, run] = useListAction(onError)
+  const { id, name, bought_at, bought_by_name, reported_by_name } = item
+
+  function handleBought() {
+    run(
+      () => markAsBought(id),
+      () =>
+        onDone({ name, text: 'keypt', undoLabel: 'Afturkalla', undo: () => unmarkAsBought(id) }),
+    )
+  }
+
+  // Deleted right away, so it holds even if the page is closed; undoing adds it again
+  function handleDelete() {
+    run(
+      () => deleteShoppingItem(id),
+      () =>
+        onDone({
+          name,
+          text: 'eytt',
+          undoLabel: 'Setja aftur á listann',
+          undo: () => addShoppingItem(name),
+        }),
+    )
+  }
+
+  return (
+    <li className={`flex items-center gap-2 py-2 pl-4 pr-2 ${pending ? 'opacity-50' : ''}`}>
+      <div className="min-w-0 flex-1 wrap-anywhere">
+        <p
+          className={`text-sm ${bought_at ? 'text-stone-600 line-through' : 'font-medium text-stone-900'}`}
+        >
+          {name}
+        </p>
+        {bought_at ? (
+          <p className="text-xs text-stone-600" suppressHydrationWarning>
+            {bought_by_name && `Keypt af: ${bought_by_name} · `}
+            {formatRelativeTime(bought_at)}
+          </p>
+        ) : (
+          reported_by_name && (
+            <p className="text-xs text-stone-600">Tilkynnt af: {reported_by_name}</p>
+          )
+        )}
+      </div>
+      {!bought_at && (
+        <button
+          type="button"
+          onClick={handleBought}
+          disabled={pending}
+          aria-label={`Keypt: ${name}`}
+          className="min-h-11 shrink-0 rounded-lg border border-green-200 bg-green-50 px-4 text-sm font-medium text-green-800 transition-colors hover:bg-green-100"
+        >
+          Keypt
+        </button>
+      )}
+      <button
+        type="button"
+        onClick={handleDelete}
+        disabled={pending}
+        aria-label={`Eyða: ${name}`}
+        className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-stone-600 transition-colors hover:bg-stone-100"
+      >
+        <Trash2 className="h-5 w-5" aria-hidden="true" />
+      </button>
+    </li>
   )
 }

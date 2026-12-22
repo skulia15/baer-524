@@ -11,10 +11,7 @@ export function useUnreadCount() {
     const fetchCount = async () => {
       try {
         const res = await fetch('/api/unread-count')
-        if (res.ok) {
-          const data = await res.json()
-          setCount(data.count)
-        }
+        if (res.ok) setCount(Number((await res.json()).count) || 0)
       } catch {
         // Silently fail - polling will retry
       }

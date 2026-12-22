@@ -46,7 +46,9 @@ describe('invite links', () => {
     const failed = await signupViaInvite(token, 'Ný', 'b@x.is', 'password123')
     await signupViaInvite(token, 'Ný', 'ny@x.is', 'password123')
 
-    expect(failed).toEqual({ error: 'User already registered' })
+    expect(failed).toEqual({
+      error: 'Þetta netfang er þegar skráð. Prófaðu að skrá þig inn.',
+    })
     expect(db.rows('profile').some((p) => p.email === 'ny@x.is')).toBe(true)
   })
 })

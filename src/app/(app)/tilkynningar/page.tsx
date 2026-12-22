@@ -1,68 +1,49 @@
 import { formatRelativeTime } from '@/lib/dates'
 import { type WeekRef, notificationHref } from '@/lib/notification-href'
-import { createClient } from '@/lib/supabase/server'
+import { type PendingItem, loadPending } from '@/lib/pending'
+import { rows } from '@/lib/query'
+import { requireMember } from '@/lib/session'
+import type { Notification } from '@/types/db'
+import { ChevronRight } from 'lucide-react'
+import type { Metadata } from 'next'
 import Link from 'next/link'
-import { redirect } from 'next/navigation'
+import type { ReactNode } from 'react'
 import { MarkAllRead } from './mark-all-read'
 
-const STATUS_LABELS: Record<string, string> = {
-  pending_own_head: 'Bíður samþykkis eigin eiganda',
-  pending_releasing_head: 'Bíður samþykkis losandi fjölskyldu',
-  pending_other_head: 'Bíður samþykkis',
-}
+export const metadata: Metadata = { title: 'Tilkynningar' }
 
 export default async function TilkynningarPage() {
-  const supabase = await createClient()
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
-  if (!user) redirect('/login')
-
-  const { data: profile } = await supabase.from('profile').select('*').eq('id', user.id).single()
-  const hhId = profile?.household_id
-
-  const [{ data: notifications }, { data: myRequests }, { data: mySwaps }] = await Promise.all([
+  const { supabase, user, profile } = await requireMember()
+  const [notificationResult, { awaitingUs, awaitingOthers }] = await Promise.all([
     supabase
       .from('notification')
       .select('*')
       .eq('user_id', user.id)
-      .order('created_at', { ascending: false }),
-    hhId
-      ? supabase
-          .from('request')
-          .select(
-            'id, status, allocation:target_week_allocation_id(week_number, household:household_id(name))',
-          )
-          .eq('requesting_household_id', hhId)
-          .in('status', ['pending_own_head', 'pending_releasing_head'])
-      : { data: [] },
-    hhId
-      ? supabase
-          .from('swap_proposal')
-          .select(
-            'id, status, household_a_id, household_b_id, household_a:household_a_id(name), household_b:household_b_id(name), allocation_a:allocation_a_id(week_number), allocation_b:allocation_b_id(week_number)',
-          )
-          .or(`household_a_id.eq.${hhId},household_b_id.eq.${hhId}`)
-          .in('status', ['pending_own_head', 'pending_other_head'])
-      : { data: [] },
+      .order('created_at', { ascending: false })
+      .limit(100),
+    loadPending(supabase, profile.household_id),
   ])
+  const notifications = rows(notificationResult) as Notification[]
 
   // Release notifications reference a week_allocation; resolve week number + year for links
-  const weekIds = (notifications ?? [])
+  const weekIds = notifications
     .filter((n) => n.reference_type === 'week_allocation' && n.reference_id)
     .map((n) => n.reference_id as string)
-  const { data: weekRows } = weekIds.length
-    ? await supabase
-        .from('week_allocation')
-        .select('id, week_number, year:year_id(year)')
-        .in('id', weekIds)
-    : { data: [] }
+  const weekRows = weekIds.length
+    ? rows(
+        await supabase
+          .from('week_allocation')
+          .select('id, week_number, year:year_id(year)')
+          .in('id', weekIds),
+      )
+    : []
   const weeks = new Map<string, WeekRef>(
-    (weekRows ?? []).map((w) => [
+    weekRows.map((w) => [
       w.id,
       { week_number: w.week_number, year: (w.year as unknown as { year: number }).year },
     ]),
   )
+  const isHead = profile.role === 'head'
 
   return (
     <div>
@@ -71,116 +52,85 @@ export default async function TilkynningarPage() {
         <h1 className="font-semibold text-stone-900">Tilkynningar</h1>
       </div>
 
-      {(myRequests ?? []).length > 0 && (
-        <div className="border-b border-stone-100">
-          <p className="px-4 pt-3 pb-1 text-xs font-semibold uppercase tracking-wide text-stone-400">
-            Mínar beiðnir
-          </p>
-          <div className="divide-y divide-stone-100">
-            {(myRequests ?? []).map((r) => {
-              const alloc = r.allocation as unknown as {
-                week_number: number
-                household: { name: string } | null
-              } | null
-              return (
-                <Link key={r.id} href={`/tilkynningar/beidni/${r.id}`}>
-                  <div className="flex items-center justify-between px-4 py-3 transition-colors hover:bg-stone-50">
-                    <p className="text-sm text-stone-800">
-                      Vika {alloc?.week_number}
-                      {alloc?.household ? ` (${alloc.household.name})` : ''}
-                    </p>
-                    <p className="text-xs text-stone-400">{STATUS_LABELS[r.status] ?? r.status}</p>
-                  </div>
-                </Link>
-              )
-            })}
-          </div>
-        </div>
+      {awaitingUs.length > 0 && (
+        <Section title={isHead ? 'Bíður þíns svars' : 'Bíður svars frá eiganda í þinni fjölskyldu'}>
+          {awaitingUs.map((item) => (
+            <PendingRow key={item.id} item={item} highlight={isHead} />
+          ))}
+        </Section>
       )}
 
-      {(() => {
-        const incomingSwaps = (mySwaps ?? []).filter(
-          (s) =>
-            (s as unknown as { household_b_id: string }).household_b_id === hhId &&
-            s.status === 'pending_other_head',
-        )
-        const outgoingSwaps = (mySwaps ?? []).filter(
-          (s) =>
-            (s as unknown as { household_a_id: string }).household_a_id === hhId ||
-            s.status !== 'pending_other_head',
-        )
-
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const renderSwapRow = (s: any) => {
-          const hhA = s.household_a as unknown as { name: string } | null
-          const hhB = s.household_b as unknown as { name: string } | null
-          const allocA = s.allocation_a as unknown as { week_number: number } | null
-          const allocB = s.allocation_b as unknown as { week_number: number } | null
-          return (
-            <Link key={s.id} href={`/tilkynningar/skipti/${s.id}`}>
-              <div className="flex items-center justify-between px-4 py-3 transition-colors hover:bg-stone-50">
-                <p className="text-sm text-stone-800">
-                  V.{allocA?.week_number} ({hhA?.name}) ↔ V.{allocB?.week_number} ({hhB?.name})
-                </p>
-                <p className="text-xs text-stone-400">{STATUS_LABELS[s.status] ?? s.status}</p>
-              </div>
-            </Link>
-          )
-        }
-
-        return (
-          <>
-            {incomingSwaps.length > 0 && (
-              <div className="border-b border-stone-100">
-                <p className="px-4 pt-3 pb-1 text-xs font-semibold uppercase tracking-wide text-stone-400">
-                  Skiptatillögur til mín
-                </p>
-                <div className="divide-y divide-stone-100">{incomingSwaps.map(renderSwapRow)}</div>
-              </div>
-            )}
-            {outgoingSwaps.length > 0 && (
-              <div className="border-b border-stone-100">
-                <p className="px-4 pt-3 pb-1 text-xs font-semibold uppercase tracking-wide text-stone-400">
-                  Mín skipti
-                </p>
-                <div className="divide-y divide-stone-100">{outgoingSwaps.map(renderSwapRow)}</div>
-              </div>
-            )}
-          </>
-        )
-      })()}
-
-      {(notifications ?? []).length > 0 && (
-        <p className="px-4 pt-3 pb-1 text-xs font-semibold uppercase tracking-wide text-stone-400">
-          Tilkynningar
-        </p>
+      {awaitingOthers.length > 0 && (
+        <Section title="Sent og bíður svars">
+          {awaitingOthers.map((item) => (
+            <PendingRow key={item.id} item={item} waitsFor={item.answers.name} />
+          ))}
+        </Section>
       )}
-      <div className="divide-y divide-stone-100">
-        {(notifications ?? []).length === 0 &&
-          (myRequests ?? []).length === 0 &&
-          (mySwaps ?? []).length === 0 && (
-            <p className="px-4 py-8 text-center text-sm text-stone-400">Engar tilkynningar</p>
-          )}
-        {(notifications ?? []).map((n) => (
-          <Link key={n.id} href={notificationHref(n, weeks)}>
-            <div
-              className={`flex items-start gap-3 px-4 py-3.5 transition-colors hover:bg-stone-50 ${n.read ? '' : 'bg-green-50'}`}
-            >
-              {!n.read && (
-                <span className="mt-1.5 h-2 w-2 flex-shrink-0 rounded-full bg-green-600" />
-              )}
-              <div className={n.read ? 'pl-5' : ''}>
-                <p
-                  className={`text-sm ${n.read ? 'text-stone-600' : 'font-medium text-stone-900'}`}
-                >
-                  {n.message}
-                </p>
-                <p className="mt-0.5 text-xs text-stone-400">{formatRelativeTime(n.created_at)}</p>
-              </div>
-            </div>
+
+      <Section title={awaitingUs.length + awaitingOthers.length > 0 ? 'Allar tilkynningar' : null}>
+        {notifications.length === 0 && (
+          <p className="px-4 py-8 text-center text-sm text-stone-600">Engar tilkynningar</p>
+        )}
+        {notifications.map((n) => (
+          <Link
+            key={n.id}
+            href={notificationHref(n, weeks)}
+            className={`flex items-start gap-3 px-4 py-3.5 transition-colors hover:bg-stone-50 ${
+              n.read ? '' : 'bg-green-50'
+            }`}
+          >
+            <span
+              className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${n.read ? '' : 'bg-green-700'}`}
+            />
+            <span>
+              <span
+                className={`block text-sm ${n.read ? 'text-stone-700' : 'font-medium text-stone-900'}`}
+              >
+                {!n.read && <span className="sr-only">Ólesið: </span>}
+                {n.message}
+              </span>
+              <span className="mt-0.5 block text-xs text-stone-600">
+                {formatRelativeTime(n.created_at)}
+              </span>
+            </span>
           </Link>
         ))}
-      </div>
+      </Section>
     </div>
+  )
+}
+
+function Section({ title, children }: { title: string | null; children: ReactNode }) {
+  return (
+    <section className="border-b border-stone-100">
+      {title && <h2 className="px-4 pb-1 pt-4 text-sm font-semibold text-stone-700">{title}</h2>}
+      <div className="divide-y divide-stone-100">{children}</div>
+    </section>
+  )
+}
+
+function PendingRow({
+  item,
+  highlight = false,
+  waitsFor,
+}: { item: PendingItem; highlight?: boolean; waitsFor?: string }) {
+  return (
+    <Link
+      href={item.href}
+      className={`flex items-center gap-3 px-4 py-3 transition-colors ${
+        highlight ? 'bg-amber-50 hover:bg-amber-100' : 'hover:bg-stone-50'
+      }`}
+    >
+      <span className="min-w-0 flex-1">
+        <span className="block break-words text-sm font-medium text-stone-900">{item.title}</span>
+        <span className="block text-sm text-stone-700">{item.days}</span>
+        <span className="block text-xs text-stone-600">
+          {waitsFor && `Bíður svars: ${waitsFor} · `}
+          {formatRelativeTime(item.createdAt)}
+        </span>
+      </span>
+      <ChevronRight className="h-4 w-4 shrink-0 text-stone-600" />
+    </Link>
   )
 }

@@ -1,6 +1,8 @@
 'use server'
 
 import { isAdmin } from '@/lib/admin'
+import { dbError } from '@/lib/errors'
+import type { ActionResult } from '@/lib/result'
 import { createClient } from '@/lib/supabase/server'
 import { createServiceClient } from '@/lib/supabase/service'
 import { continueRotation, generateAllocations } from '@/lib/weeks'
@@ -38,7 +40,7 @@ async function notifyAllUsers(
     )
 }
 
-export async function createYear(year: number) {
+export async function createYear(year: number): Promise<ActionResult> {
   const supabase = await createClient()
 
   const {
@@ -88,7 +90,7 @@ export async function createYear(year: number) {
     })
     .select()
     .single()
-  if (yearErr || !created) return { error: yearErr?.message ?? 'Ekki tókst að búa til ár' }
+  if (yearErr || !created) return dbError('createYear', yearErr)
 
   const allocations = generateAllocations(created as Year, households as Household[])
   const { error: allocErr } = await createServiceClient()
@@ -96,7 +98,7 @@ export async function createYear(year: number) {
     .insert(allocations)
   if (allocErr) {
     await createServiceClient().from('year').delete().eq('id', created.id)
-    return { error: allocErr.message }
+    return dbError('createYear', allocErr)
   }
 
   await notifyAllUsers(supabase, houseId, `Dagatal ${year} er tilbúið`)
@@ -105,7 +107,7 @@ export async function createYear(year: number) {
   return { success: true }
 }
 
-export async function saveRotation(yearId: string, rotationOrder: string[]) {
+export async function saveRotation(yearId: string, rotationOrder: string[]): Promise<ActionResult> {
   const supabase = await createClient()
 
   const {
@@ -131,37 +133,40 @@ export async function saveRotation(yearId: string, rotationOrder: string[]) {
   if (!sameOrder([...rotationOrder].sort(), households.map((h) => h.id).sort()))
     return { error: 'Ógild snúningsröð' }
 
-  const typedHouseholds = households as Household[]
-  const updatedYear: Year = { ...(yearRecord as Year), rotation_order: rotationOrder }
-  const err = await applyRotation(yearRecord as Year, updatedYear, typedHouseholds, user.id)
-  if (err) return { error: err }
+  if (sameOrder(rotationOrder, yearRecord.rotation_order)) return { error: 'Röðin er óbreytt' }
 
-  // Re-chain later years so each still carries on from where the previous one ends.
-  const changedYears = [yearRecord.year]
-  let previous = updatedYear
+  const typedHouseholds = households as Household[]
+  // Re-chain later years so each still carries on from where the previous one ends
+  const changed: Year[] = [{ ...(yearRecord as Year), rotation_order: rotationOrder }]
   for (;;) {
-    const { data: next } = await supabase
+    const previous = changed[changed.length - 1]
+    const { data: next, error } = await supabase
       .from('year')
       .select('*')
       .eq('house_id', yearRecord.house_id)
       .eq('year', previous.year + 1)
       .maybeSingle()
+    if (error) return dbError('saveRotation', error)
     if (!next) break
-    const continued: Year = {
-      ...(next as Year),
-      rotation_order: continueRotation(previous, typedHouseholds),
-    }
-    if (sameOrder(next.rotation_order, continued.rotation_order)) break
-    const chainErr = await applyRotation(next as Year, continued, typedHouseholds, user.id)
-    if (chainErr) return { error: chainErr }
-    changedYears.push(next.year)
-    previous = continued
+    const order = continueRotation(previous, typedHouseholds)
+    if (sameOrder(next.rotation_order, order)) break
+    changed.push({ ...(next as Year), rotation_order: order })
   }
+
+  const { error: saveErr } = await createServiceClient().rpc('replace_rotation', {
+    p_years: changed.map((y) => ({
+      id: y.id,
+      rotation_order: y.rotation_order,
+      weeks: generateAllocations(y, typedHouseholds),
+    })),
+    p_user: user.id,
+  })
+  if (saveErr) return dbError('saveRotation', saveErr)
 
   await notifyAllUsers(
     supabase,
     yearRecord.house_id,
-    `Snúningsröð ${changedYears.join(', ')} uppfærð`,
+    `Snúningsröð ${changed.map((y) => y.year).join(', ')} uppfærð`,
   )
 
   revalidatePath('/dagatal')
@@ -171,47 +176,10 @@ export async function saveRotation(yearId: string, rotationOrder: string[]) {
 const sameOrder = (a: string[], b: string[]) =>
   a.length === b.length && a.every((id, i) => id === b[i])
 
-// Stores a new rotation order for a year and regenerates its weeks. Returns an error message on failure.
-async function applyRotation(
-  current: Year,
-  updated: Year,
-  households: Household[],
-  userId: string,
-): Promise<string | null> {
-  const service = createServiceClient()
-
-  await service.from('allocation_change').insert({
-    year_id: current.id,
-    changed_by: userId,
-    change_type: 'rotation_order',
-    old_value: current.rotation_order,
-    new_value: updated.rotation_order,
-  })
-
-  const { error: updateErr } = await service
-    .from('year')
-    .update({ rotation_order: updated.rotation_order })
-    .eq('id', current.id)
-  if (updateErr) return updateErr.message
-
-  // Must delete referencing rows first — request and swap_proposal have non-cascading FKs to week_allocation.
-  // No RLS delete policy exists on these tables so service client is required.
-  await service.from('swap_proposal').delete().eq('year_id', current.id)
-  await service.from('request').delete().eq('year_id', current.id)
-
-  const { error: deleteErr } = await service
-    .from('week_allocation')
-    .delete()
-    .eq('year_id', current.id)
-  if (deleteErr) return deleteErr.message
-
-  const { error: insertErr } = await service
-    .from('week_allocation')
-    .insert(generateAllocations(updated, households))
-  return insertErr?.message ?? null
-}
-
-export async function updateSpringWeek(yearId: string, weekNumber: number | null) {
+export async function updateSpringWeek(
+  yearId: string,
+  weekNumber: number | null,
+): Promise<ActionResult> {
   const supabase = await createClient()
 
   const {
@@ -229,44 +197,25 @@ export async function updateSpringWeek(yearId: string, weekNumber: number | null
   const { data: yearRecord } = await supabase.from('year').select('*').eq('id', yearId).single()
   if (!yearRecord) return { error: 'Ár ekki fundið' }
 
-  const { data: households } = await supabase
-    .from('household')
-    .select('*')
-    .eq('house_id', yearRecord.house_id)
-  if (!households) return { error: 'Fjölskyldur ekki fundnar' }
-
-  await createServiceClient().from('allocation_change').insert({
-    year_id: yearId,
-    changed_by: user.id,
-    change_type: 'spring_week',
-    old_value: yearRecord.spring_shared_week_number,
-    new_value: weekNumber,
-  })
-
-  await createServiceClient()
-    .from('year')
-    .update({ spring_shared_week_number: weekNumber })
-    .eq('id', yearId)
-
-  const updatedYear: Year = { ...yearRecord, spring_shared_week_number: weekNumber }
-  const allocations = generateAllocations(updatedYear, households as Household[])
-
-  const service = createServiceClient()
-  const { data: existingRows } = await service
-    .from('week_allocation')
-    .select('id, week_number')
-    .eq('year_id', yearId)
-
-  const rowById = new Map((existingRows ?? []).map((r) => [r.week_number, r.id]))
-
-  for (const allocation of allocations) {
-    const id = rowById.get(allocation.week_number)
-    if (!id) continue
-    await service
+  if (weekNumber !== null) {
+    const { data: week } = await supabase
       .from('week_allocation')
-      .update({ type: allocation.type, household_id: allocation.household_id })
-      .eq('id', id)
+      .select('type')
+      .eq('year_id', yearId)
+      .eq('week_number', weekNumber)
+      .maybeSingle()
+    if (!week) return { error: 'Vika ekki fundin' }
+    if (week.type === 'shared_verslunarmannahelgi') {
+      return { error: 'Verslunarmannahelgin er þegar sameiginleg' }
+    }
   }
+
+  const { error } = await createServiceClient().rpc('set_spring_week', {
+    p_year: yearId,
+    p_week: weekNumber,
+    p_user: user.id,
+  })
+  if (error) return dbError('updateSpringWeek', error)
 
   revalidatePath('/dagatal')
   return { success: true }

@@ -1,87 +1,59 @@
-'use client'
-
 import { setDayPlans } from '@/actions/release'
-import { DayPicker } from '@/components/forms/day-picker'
-import { useBanner } from '@/hooks/use-banner'
-import { useWeekAllocation } from '@/hooks/use-week-allocation'
+import { DayForm } from '@/components/week/day-form'
+import { FormPage } from '@/components/week/form-page'
+import { formatWeekRange, today, weekDates } from '@/lib/dates'
+import { unavailableDays } from '@/lib/day-notes'
+import { rows } from '@/lib/query'
 import { weekHref } from '@/lib/rotation-year'
-import { createClient } from '@/lib/supabase/client'
-import { useRouter } from 'next/navigation'
-import { useEffect, useState } from 'react'
+import { type WeekPageProps, loadWeek, weekMetadata } from '@/lib/week-page'
+import { redirect } from 'next/navigation'
 
-export default function StadfestaDagaPage() {
-  const { weekNumber, year, allocation, days } = useWeekAllocation()
-  const router = useRouter()
-  const { showBanner } = useBanner()
-  const [selected, setSelected] = useState<string[]>([])
-  const [loading, setLoading] = useState(false)
+export const generateMetadata = (props: WeekPageProps) => weekMetadata('Staðfesta viku', props)
 
-  // Pre-load this household's existing plans (shared weeks hold other households' too)
-  useEffect(() => {
-    if (!allocation) return
-    const load = async () => {
-      const supabase = createClient()
-      const {
-        data: { user },
-      } = await supabase.auth.getUser()
-      if (!user) return
-      const { data: profile } = await supabase
-        .from('profile')
-        .select('household_id')
-        .eq('id', user.id)
-        .single()
-      if (!profile) return
-      const { data: plans } = await supabase
-        .from('day_plan')
-        .select('date')
-        .eq('week_allocation_id', allocation.id)
-        .eq('household_id', profile.household_id)
-      setSelected((plans ?? []).map((p) => p.date))
-    }
-    load()
-  }, [allocation])
+export default async function StadfestaPage(props: WeekPageProps) {
+  const { supabase, profile, week, isOwn, isShared } = await loadWeek(props)
+  const backHref = weekHref(week.year, week.week_number)
+  if (!isOwn && !isShared) redirect(backHref)
 
-  if (!allocation) return <div className="p-4">Hleður...</div>
-
-  const isShared = allocation.type !== 'household'
-
-  async function handleSubmit() {
-    if (!allocation) return
-    setLoading(true)
-    const result = await setDayPlans(allocation.id, selected)
-    if (result.error) {
-      showBanner(result.error, 'error')
-    } else {
-      showBanner(isShared ? 'Skráning vistuð' : 'Dagar staðfestir')
-      router.push(weekHref(year, weekNumber))
-    }
-    setLoading(false)
-  }
+  const [plans, releases] = await Promise.all([
+    supabase
+      .from('day_plan')
+      .select('date')
+      .eq('week_allocation_id', week.id)
+      .eq('household_id', profile.household_id),
+    supabase.from('day_release').select('date, status').eq('week_allocation_id', week.id),
+  ])
+  const days = weekDates(week.week_start)
+  const notes = isShared
+    ? unavailableDays(days, [], today())
+    : unavailableDays(days, rows(releases), today())
 
   return (
-    <div className="px-4 py-4">
-      <div className="mb-4 flex items-center gap-3">
-        <button type="button" onClick={() => router.back()} className="text-blue-600">
-          ←
-        </button>
-        <h1 className="font-semibold">
-          {isShared ? 'Skrá mætingu' : 'Staðfesta nýtingu'} — Vika {weekNumber}
-        </h1>
-      </div>
-      <p className="mb-4 text-sm text-gray-600">
+    <FormPage
+      backHref={backHref}
+      title={isShared ? 'Skrá mætingu' : 'Staðfesta nýtingu'}
+      subtitle={`Vika ${week.week_number} · ${formatWeekRange(week.week_start, week.week_end)}`}
+    >
+      <p className="mb-2 text-sm text-stone-600">
         {isShared
           ? 'Sameiginleg vika: merktu dagana sem fjölskyldan þín ætlar að vera í Bæ. Allar fjölskyldur sjá hverjir koma.'
           : 'Merktu dagana sem þú ætlar að vera í Bæ. Þetta er sýnilegt öllum fjölskyldum.'}
       </p>
-      <DayPicker days={days} value={selected} onChange={setSelected} />
-      <button
-        type="button"
-        onClick={handleSubmit}
-        disabled={loading}
-        className="mt-6 w-full rounded bg-blue-600 py-3 text-sm font-medium text-white disabled:opacity-50"
-      >
-        {loading ? 'Vistar...' : 'Vista staðfestingar'}
-      </button>
-    </div>
+      <DayForm
+        label="Dagar í Bæ"
+        days={days}
+        notes={notes}
+        // A day another household has since taken is dropped; past days stay as saved
+        saved={rows(plans)
+          .map((p) => p.date as string)
+          .filter((d) => notes[d] !== 'Frátekinn')}
+        allowEmpty
+        action={setDayPlans.bind(null, week.id)}
+        submitLabel="Vista"
+        submittingLabel="Vistar…"
+        successMessage={isShared ? 'Skráning vistuð' : 'Dagar staðfestir'}
+        doneHref={backHref}
+      />
+    </FormPage>
   )
 }

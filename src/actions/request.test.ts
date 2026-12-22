@@ -332,21 +332,51 @@ function pendingRequest(id: string, householdId: string, createdBy: string, days
 const statusOf = (db: FakeDb, id: string) => db.rows('request').find((r) => r.id === id)?.status
 
 describe('approveRequest — releasing head approves', () => {
-  it('auto-cancels only pending requests whose days overlap the approved ones', async () => {
+  it('tells the sender, and those whose requests were cancelled by it', async () => {
     const db = useDb(world(USER.headA))
-    released(db, WEEK.a10, WEEK10_DAYS)
-    db.tables.request = [
-      pendingRequest('req-b', HH.B, USER.headB, [WEEK10_DAYS[0], WEEK10_DAYS[1]]),
-      pendingRequest('req-c-overlap', HH.C, USER.headC, [WEEK10_DAYS[1], WEEK10_DAYS[2]]),
-      pendingRequest('req-c-separate', HH.C, USER.headC, [WEEK10_DAYS[5]]),
-    ]
+    db.tables.request = [pendingRequest('req-b', HH.B, USER.headB, [WEEK10_DAYS[0]])]
+    db.rpcResults.approve_request = {
+      status: 'ok',
+      cancelled: [
+        { id: 'req-c', type: 'request', created_by: USER.headC },
+        { id: 'req-x', type: 'request', created_by: null }, // sender has been removed
+      ],
+    }
 
     const result = await approveRequest('req-b')
 
     expect(result).toEqual({ success: true })
+    expect(db.rpcCalls).toEqual([
+      { name: 'approve_request', args: { p_request: 'req-b', p_household: HH.A } },
+    ])
+    expect(db.rows('notification')).toMatchObject([
+      { user_id: USER.headC, type: 'auto_cancelled', reference_id: 'req-c' },
+      { user_id: USER.headB, type: 'request_resolved', reference_id: 'req-b' },
+    ])
+  })
+
+  it('reports a refused or failed approval and notifies nobody', async () => {
+    const db = useDb(world(USER.headA))
+    db.tables.request = [pendingRequest('req-b', HH.B, USER.headB, [WEEK10_DAYS[0]])]
+
+    db.rpcResults.approve_request = { status: 'taken' }
+    expect((await approveRequest('req-b')).error).toContain('ekki lengur lausir')
+
+    db.failures.approve_request = 'connection lost'
+    expect((await approveRequest('req-b')).error).toBe('Eitthvað fór úrskeiðis. Reyndu aftur.')
+    expect(db.rows('notification')).toHaveLength(0)
+  })
+})
+
+describe('cancelRequest — already approved', () => {
+  it('says so instead of claiming it was withdrawn', async () => {
+    const db = useDb(world(USER.headB))
+    db.tables.request = [
+      { ...pendingRequest('req-b', HH.B, USER.headB, [WEEK10_DAYS[0]]), status: 'approved' },
+    ]
+
+    expect((await cancelRequest('req-b')).error).toBe('Beiðni er ekki í bíðstöðu')
     expect(statusOf(db, 'req-b')).toBe('approved')
-    expect(statusOf(db, 'req-c-overlap')).toBe('cancelled')
-    expect(statusOf(db, 'req-c-separate')).toBe('pending_releasing_head')
   })
 })
 
@@ -384,6 +414,36 @@ describe('createRequest — validation', () => {
 
     expect(result.error).toBe('Þetta er þín vika')
     expect(db.rows('request')).toHaveLength(0)
+  })
+
+  it('rejects past days', async () => {
+    const db = useDb(world(USER.headB))
+    released(db, WEEK.a10, WEEK10_DAYS)
+    vi.setSystemTime(new Date('2026-03-07T12:00:00Z'))
+
+    expect((await createRequest(WEEK.a10, [WEEK10_DAYS[1]])).error).toContain('liðnum')
+    expect(await createRequest(WEEK.a10, [WEEK10_DAYS[2]])).toEqual({ success: true })
+  })
+
+  it('rejects days the family has already asked for', async () => {
+    const db = useDb(world(USER.headB))
+    released(db, WEEK.a10, WEEK10_DAYS)
+    await createRequest(WEEK.a10, [WEEK10_DAYS[0]])
+
+    const result = await createRequest(WEEK.a10, [WEEK10_DAYS[0], WEEK10_DAYS[1]])
+
+    expect(result.error).toContain('þegar óskað')
+    expect(db.rows('request')).toHaveLength(1)
+  })
+
+  it('notifies every head when a household has two', async () => {
+    const db = useDb(world(USER.headB))
+    released(db, WEEK.a10, WEEK10_DAYS)
+    Object.assign(db.rows('profile').find((p) => p.id === USER.memberA) ?? {}, { role: 'head' })
+
+    await createRequest(WEEK.a10, [WEEK10_DAYS[0]])
+
+    expect(db.rows('notification').map((n) => n.user_id)).toEqual([USER.headA, USER.memberA])
   })
 
   it('creates a request for released days and notifies the releasing head', async () => {

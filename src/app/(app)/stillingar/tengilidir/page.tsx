@@ -1,77 +1,59 @@
-import { createClient } from '@/lib/supabase/server'
-import { ChevronLeft, Mail, Phone } from 'lucide-react'
-import Link from 'next/link'
-import { redirect } from 'next/navigation'
+import { PageHeader } from '@/components/ui/page-header'
+import { requireMember } from '@/lib/session'
+import type { Household, Profile } from '@/types/db'
+import { Mail, Phone } from 'lucide-react'
+import type { Metadata } from 'next'
 
-export default async function TengiliðirPage() {
-  const supabase = await createClient()
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
-  if (!user) redirect('/login')
+export const metadata: Metadata = { title: 'Tengiliðir' }
 
-  // Fetch all head profiles with their household
-  const { data: heads } = await supabase
+const linkClass = 'flex min-h-11 items-center gap-2 text-sm text-stone-700 hover:text-green-700'
+
+export default async function TengilidirPage() {
+  const { supabase } = await requireMember()
+
+  const { data, error } = await supabase
     .from('profile')
     .select('*, household:household_id(*)')
     .eq('role', 'head')
     .order('name')
+  if (error) throw new Error(`Could not load contacts: ${error.message}`)
+  const heads = data as (Profile & { household: Household | null })[]
 
   return (
     <div className="px-4 py-4">
-      <div className="mb-4 flex items-center gap-2">
-        <Link
-          href="/stillingar"
-          className="rounded-lg p-1 text-stone-500 transition-colors hover:bg-stone-100"
-        >
-          <ChevronLeft className="h-5 w-5" />
-        </Link>
-        <h1 className="font-semibold text-stone-900">Tengiliðir</h1>
-      </div>
+      <PageHeader title="Tengiliðir" back="/stillingar" />
       <div className="space-y-3">
-        {heads?.map((head) => {
-          const household = head.household as { name: string; color: string } | null
-          return (
-            <div key={head.id} className="rounded-xl border border-stone-200 p-4">
-              <div className="mb-2 flex items-center gap-2">
-                {household && (
-                  <span
-                    className="h-2.5 w-2.5 rounded-full"
-                    style={{ backgroundColor: household.color }}
-                  />
-                )}
-                <p className="font-medium text-stone-900">{head.name}</p>
-                {household?.name && household.name !== head.name && (
-                  <p className="text-xs text-stone-400">{household.name}</p>
-                )}
-              </div>
-              <div className="space-y-1.5">
-                <a
-                  href={`mailto:${head.email}`}
-                  className="flex items-center gap-2 text-sm text-stone-600 hover:text-green-700"
-                >
-                  <Mail className="h-3.5 w-3.5 shrink-0 text-stone-400" />
-                  {head.email}
-                </a>
-                {head.phone && (
-                  <a
-                    href={`tel:${head.phone}`}
-                    className="flex items-center gap-2 text-sm text-stone-600 hover:text-green-700"
-                  >
-                    <Phone className="h-3.5 w-3.5 shrink-0 text-stone-400" />
-                    {head.phone}
-                  </a>
-                )}
-                {!head.phone && (
-                  <p className="flex items-center gap-2 text-sm text-stone-400">
-                    <Phone className="h-3.5 w-3.5 shrink-0" />
-                    Símanúmer skráð ekki
-                  </p>
-                )}
-              </div>
+        {heads.map(({ id, name, email, phone, household }) => (
+          <div key={id} className="rounded-xl border border-stone-200 px-4 py-3">
+            <div className="mb-1 flex items-center gap-2">
+              {household && (
+                <span
+                  className="h-2.5 w-2.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: household.color }}
+                />
+              )}
+              <h2 className="min-w-0 wrap-anywhere font-medium text-stone-900">{name}</h2>
+              {household && household.name !== name && (
+                <p className="text-sm text-stone-600">{household.name}</p>
+              )}
             </div>
-          )
-        })}
+            <a href={`mailto:${email}`} className={linkClass}>
+              <Mail className="h-4 w-4 shrink-0 text-stone-500" aria-hidden="true" />
+              <span className="min-w-0 wrap-anywhere">{email}</span>
+            </a>
+            {phone ? (
+              <a href={`tel:${phone}`} className={linkClass}>
+                <Phone className="h-4 w-4 shrink-0 text-stone-500" aria-hidden="true" />
+                {phone}
+              </a>
+            ) : (
+              <p className="flex min-h-11 items-center gap-2 text-sm text-stone-600">
+                <Phone className="h-4 w-4 shrink-0 text-stone-500" aria-hidden="true" />
+                Símanúmer ekki skráð
+              </p>
+            )}
+          </div>
+        ))}
       </div>
     </div>
   )

@@ -1,3 +1,4 @@
+import { safeNext } from '@/lib/sign-in'
 import { type CookieOptions, createServerClient } from '@supabase/ssr'
 import { NextResponse } from 'next/server'
 import type { NextRequest } from 'next/server'
@@ -35,7 +36,7 @@ export async function proxy(request: NextRequest) {
     pathname.startsWith('/login') ||
     pathname.startsWith('/signup') ||
     pathname.startsWith('/set-password') ||
-    pathname.startsWith('/auth/callback')
+    pathname.startsWith('/auth/')
 
   function redirectWith(url: URL) {
     const res = NextResponse.redirect(url)
@@ -44,7 +45,9 @@ export async function proxy(request: NextRequest) {
   }
 
   if (!user && !isAuthRoute) {
-    return redirectWith(new URL('/login', request.url))
+    const login = new URL('/login', request.url)
+    if (pathname !== '/') login.searchParams.set('next', pathname + request.nextUrl.search)
+    return redirectWith(login)
   }
 
   if (user && !isAuthRoute) {
@@ -55,7 +58,7 @@ export async function proxy(request: NextRequest) {
   }
 
   if (user && pathname === '/login') {
-    return redirectWith(new URL('/dagatal', request.url))
+    return redirectWith(new URL(safeNext(request.nextUrl.searchParams.get('next')), request.url))
   }
 
   return supabaseResponse
@@ -63,6 +66,6 @@ export async function proxy(request: NextRequest) {
 
 export const config = {
   matcher: [
-    '/((?!_next/static|_next/image|favicon.ico|api/|.*\\.(?:jpg|jpeg|png|gif|webp|svg|ico)$).*)',
+    '/((?!_next/static|_next/image|favicon.ico|manifest.webmanifest|personuvernd$|api/|.*\\.(?:jpg|jpeg|png|gif|webp|svg|ico)$).*)',
   ],
 }

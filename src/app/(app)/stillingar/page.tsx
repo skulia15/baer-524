@@ -1,5 +1,5 @@
 import { isAdmin } from '@/lib/admin'
-import { createClient } from '@/lib/supabase/server'
+import { requireMember } from '@/lib/session'
 import {
   CalendarDays,
   CalendarSync,
@@ -9,26 +9,24 @@ import {
   Settings,
   UserPlus,
 } from 'lucide-react'
+import type { Metadata } from 'next'
 import Link from 'next/link'
-import { redirect } from 'next/navigation'
+
+export const metadata: Metadata = { title: 'Stillingar' }
 
 export default async function StillingarPage() {
-  const supabase = await createClient()
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
-  if (!user) redirect('/login')
-
-  const { data: profile } = await supabase
-    .from('profile')
-    .select('*, household:household_id(*)')
-    .eq('id', user.id)
-    .single()
-  if (!profile) redirect('/login')
-
-  const household = profile.household as { name: string; color: string } | null
+  const { user, profile } = await requireMember()
   const isHead = profile.role === 'head'
   const admin = isAdmin(user)
+
+  const links = [
+    { href: '/stillingar/uppsetning', label: 'Uppsetning árs', Icon: CalendarDays, show: admin },
+    { href: '/stillingar/bjoda', label: 'Bjóða notanda', Icon: UserPlus, show: isHead },
+    { href: '/stillingar/dagatal', label: 'Dagatal í síma', Icon: CalendarSync, show: true },
+    { href: '/stillingar/tengilidir', label: 'Tengiliðir', Icon: Phone, show: true },
+    { href: '/admin', label: 'Stjórnun', Icon: Settings, show: admin },
+    { href: '/stillingar/adgangur', label: 'Aðgangur', Icon: KeyRound, show: true },
+  ].filter((link) => link.show)
 
   return (
     <div>
@@ -36,79 +34,24 @@ export default async function StillingarPage() {
         <h1 className="font-semibold text-stone-900">Stillingar</h1>
       </div>
       <div className="divide-y divide-stone-100">
-        {admin && (
+        {links.map(({ href, label, Icon }) => (
           <Link
-            href="/stillingar/uppsetning"
-            className="flex items-center justify-between px-4 py-3.5 transition-colors hover:bg-stone-50"
+            key={href}
+            href={href}
+            className="flex min-h-12 items-center justify-between px-4 py-3.5 transition-colors hover:bg-stone-50"
           >
             <span className="flex items-center gap-3 text-sm text-stone-800">
-              <CalendarDays className="h-4 w-4 text-stone-400" />
-              Uppsetning árs
+              <Icon className="h-4 w-4 text-stone-500" aria-hidden="true" />
+              {label}
             </span>
-            <ChevronRight className="h-4 w-4 text-stone-400" />
+            <ChevronRight className="h-4 w-4 text-stone-500" aria-hidden="true" />
           </Link>
-        )}
-        {isHead && (
-          <Link
-            href="/stillingar/bjoda"
-            className="flex items-center justify-between px-4 py-3.5 transition-colors hover:bg-stone-50"
-          >
-            <span className="flex items-center gap-3 text-sm text-stone-800">
-              <UserPlus className="h-4 w-4 text-stone-400" />
-              Bjóða notanda
-            </span>
-            <ChevronRight className="h-4 w-4 text-stone-400" />
-          </Link>
-        )}
-        <Link
-          href="/stillingar/dagatal"
-          className="flex items-center justify-between px-4 py-3.5 transition-colors hover:bg-stone-50"
-        >
-          <span className="flex items-center gap-3 text-sm text-stone-800">
-            <CalendarSync className="h-4 w-4 text-stone-400" />
-            Dagatal í síma
-          </span>
-          <ChevronRight className="h-4 w-4 text-stone-400" />
-        </Link>
-        <Link
-          href="/stillingar/tengilidir"
-          className="flex items-center justify-between px-4 py-3.5 transition-colors hover:bg-stone-50"
-        >
-          <span className="flex items-center gap-3 text-sm text-stone-800">
-            <Phone className="h-4 w-4 text-stone-400" />
-            Tengiliðir
-          </span>
-          <ChevronRight className="h-4 w-4 text-stone-400" />
-        </Link>
-        {admin && (
-          <Link
-            href="/admin"
-            className="flex items-center justify-between px-4 py-3.5 transition-colors hover:bg-stone-50"
-          >
-            <span className="flex items-center gap-3 text-sm text-stone-800">
-              <Settings className="h-4 w-4 text-stone-400" />
-              Admin
-            </span>
-            <ChevronRight className="h-4 w-4 text-stone-400" />
-          </Link>
-        )}
-        <Link
-          href="/stillingar/adgangur"
-          className="flex items-center justify-between px-4 py-3.5 transition-colors hover:bg-stone-50"
-        >
-          <span className="flex items-center gap-3 text-sm text-stone-800">
-            <KeyRound className="h-4 w-4 text-stone-400" />
-            Aðgangur
-          </span>
-          <ChevronRight className="h-4 w-4 text-stone-400" />
-        </Link>
+        ))}
       </div>
-      <div className="px-4 py-4">
-        <p className="text-xs text-stone-400">
-          {profile.name} · {household?.name} ·{' '}
-          <span className="font-medium">{isHead ? 'Eigandi' : 'Fjölskyldumeðlimur'}</span>
-        </p>
-      </div>
+      <p className="px-4 py-4 text-sm text-stone-600">
+        {profile.name} · {profile.household.name} ·{' '}
+        <span className="font-medium">{isHead ? 'Eigandi' : 'Fjölskyldumeðlimur'}</span>
+      </p>
     </div>
   )
 }

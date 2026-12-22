@@ -1,77 +1,37 @@
-'use client'
-
-import type { DayRelease, Household, WeekAllocation } from '@/types/db'
+import { visibleMonths } from '@/lib/calendar'
 import { getHolidays } from 'fridagar'
-import type { Holiday } from 'fridagar'
-import { useMemo } from 'react'
+import type { CalendarData } from './calendar-view'
 import { MonthGrid } from './month-grid'
 
-interface ApprovedSwap {
-  allocation_a_id: string
-  allocation_b_id: string
-  household_a_id: string
-  household_b_id: string
-}
-
-interface Props {
-  allocations: WeekAllocation[]
-  releases: DayRelease[]
-  households: Household[]
-  currentHouseholdId: string
-  year: number
-  approvedSwaps: ApprovedSwap[]
-}
-
-export function CalendarGridView({
-  allocations,
-  releases,
-  households,
-  currentHouseholdId,
-  year,
-  approvedSwaps,
-}: Props) {
-  const todayStr = new Date().toISOString().split('T')[0]
-  const householdMap = useMemo(() => new Map(households.map((h) => [h.id, h])), [households])
-  const swappedAllocIds = useMemo(
-    () => new Set(approvedSwaps.flatMap((s) => [s.allocation_a_id, s.allocation_b_id])),
-    [approvedSwaps],
+export function CalendarGridView(data: CalendarData) {
+  // fridagar dates are UTC midnight
+  const holidays = new Map(
+    getHolidays(data.year).map((h) => [h.date.toISOString().slice(0, 10), h.description]),
   )
 
-  const holidayMap = useMemo(() => {
-    const holidays = getHolidays(year) as Holiday[]
-    const map = new Map<string, Holiday>()
-    for (const h of holidays) {
-      // fridagar dates are UTC midnight — extract YYYY-MM-DD
-      map.set(h.date.toISOString().split('T')[0], h)
-    }
-    return map
-  }, [year])
-
   return (
-    <div className="px-3 pb-20 pt-2">
-      {Array.from({ length: 12 }, (_, i) => i + 1)
-        .filter((month) => {
-          // Hide months that are over. December stays while the year's last week
-          // (which can run into January) is ongoing.
-          const lastWeekEnd = allocations.at(-1)?.week_end ?? ''
-          const monthEnd = `${year}-${String(month).padStart(2, '0')}-31`
-          const end = month === 12 && lastWeekEnd > monthEnd ? lastWeekEnd : monthEnd
-          return end >= todayStr
-        })
-        .map((month) => (
-          <MonthGrid
-            key={month}
-            year={year}
-            month={month}
-            allocations={allocations}
-            releases={releases}
-            householdMap={householdMap}
-            currentHouseholdId={currentHouseholdId}
-            holidayMap={holidayMap}
-            todayStr={todayStr}
-            swappedAllocIds={swappedAllocIds}
-          />
-        ))}
-    </div>
+    <>
+      <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-1 px-1 text-xs text-stone-700">
+        <span className="flex items-center gap-1.5">
+          <span className="rounded bg-white px-1 text-[11px] font-semibold text-green-800 ring-1 ring-green-700">
+            laust
+          </span>
+          Laus dagur
+        </span>
+        <span className="flex items-center gap-1.5">
+          <span className="rounded bg-stone-800 px-1 text-[11px] font-semibold text-white">
+            Nafn
+          </span>
+          Frátekinn dagur
+        </span>
+        <span className="flex items-center gap-1.5">
+          <span className="h-1.5 w-1.5 rounded-full bg-red-700" />
+          Frídagur
+        </span>
+      </div>
+      {visibleMonths(data.year, data.today).map((month) => (
+        <MonthGrid key={month} month={month} holidays={holidays} {...data} />
+      ))}
+    </>
   )
 }

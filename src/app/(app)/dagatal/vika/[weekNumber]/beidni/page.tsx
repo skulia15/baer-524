@@ -1,84 +1,75 @@
-'use client'
-
 import { createRequest } from '@/actions/request'
-import { DayPicker } from '@/components/forms/day-picker'
-import { useBanner } from '@/hooks/use-banner'
-import { useWeekAllocation } from '@/hooks/use-week-allocation'
+import { DayForm } from '@/components/week/day-form'
+import { FormPage } from '@/components/week/form-page'
+import { formatWeekRange, today } from '@/lib/dates'
+import type { DayNotes } from '@/lib/day-notes'
+import { rows } from '@/lib/query'
 import { weekHref } from '@/lib/rotation-year'
-import { createClient } from '@/lib/supabase/client'
-import { ChevronLeft } from 'lucide-react'
-import { useRouter } from 'next/navigation'
-import { useEffect, useState } from 'react'
+import { type WeekPageProps, loadWeek, weekMetadata } from '@/lib/week-page'
+import Link from 'next/link'
+import { redirect } from 'next/navigation'
 
-export default function BidniPage() {
-  const { weekNumber, year, allocation } = useWeekAllocation()
-  const router = useRouter()
-  const { showBanner } = useBanner()
-  const [selected, setSelected] = useState<string[]>([])
-  const [senderMessage, setSenderMessage] = useState('')
-  const [loading, setLoading] = useState(false)
-  // Only released (unclaimed) days can be requested
-  const [allDays, setAllDays] = useState<string[] | null>(null)
+export const generateMetadata = (props: WeekPageProps) =>
+  weekMetadata('Óska eftir dögum í viku', props)
 
-  useEffect(() => {
-    if (!allocation) return
-    createClient()
+export default async function BeidniPage(props: WeekPageProps) {
+  const { supabase, profile, week, isOwn } = await loadWeek(props)
+  const backHref = weekHref(week.year, week.week_number)
+  if (isOwn) redirect(backHref)
+
+  const [releases, sent] = await Promise.all([
+    supabase
       .from('day_release')
       .select('date')
-      .eq('week_allocation_id', allocation.id)
+      .eq('week_allocation_id', week.id)
       .eq('status', 'released')
-      .order('date')
-      .then(({ data }) => setAllDays((data ?? []).map((r) => r.date)))
-  }, [allocation])
-
-  if (!allocation || !allDays) return <div className="p-4 text-sm text-stone-500">Hleður...</div>
-
-  async function handleSubmit() {
-    if (!allocation || selected.length === 0) return
-    setLoading(true)
-    const result = await createRequest(allocation.id, selected, senderMessage || undefined)
-    if (result.error) {
-      showBanner(result.error, 'error')
-    } else {
-      showBanner('Beiðni send')
-      router.push(weekHref(year, weekNumber))
-    }
-    setLoading(false)
-  }
+      .gte('date', today())
+      .order('date'),
+    supabase
+      .from('request')
+      .select('requested_days')
+      .eq('target_week_allocation_id', week.id)
+      .eq('requesting_household_id', profile.household_id)
+      .in('status', ['pending_own_head', 'pending_releasing_head']),
+  ])
+  const days = rows(releases).map((r) => r.date as string)
+  const notes: DayNotes = Object.fromEntries(
+    rows(sent).flatMap((r) => (r.requested_days as string[]).map((d) => [d, 'Beiðni þegar send'])),
+  )
+  const owner = week.household ? `${week.household.name} · ` : ''
 
   return (
-    <div className="px-4 py-4">
-      <div className="mb-4 flex items-center gap-2">
-        <button
-          type="button"
-          onClick={() => router.back()}
-          className="rounded-lg p-1 text-stone-500 transition-colors hover:bg-stone-100"
-        >
-          <ChevronLeft className="h-5 w-5" />
-        </button>
-        <h1 className="font-semibold text-stone-900">Óska eftir dögum — Vika {weekNumber}</h1>
-      </div>
-      <p className="mb-4 text-sm text-stone-500">Veldu daga sem þú óskar eftir:</p>
-      {allDays.length === 0 ? (
-        <p className="text-sm text-stone-400">Engir lausir dagar í þessari viku.</p>
+    <FormPage
+      backHref={backHref}
+      title="Óska eftir dögum"
+      subtitle={`Vika ${week.week_number} · ${owner}${formatWeekRange(week.week_start, week.week_end)}`}
+    >
+      {days.length === 0 ? (
+        <>
+          <p className="text-sm text-stone-600">Engir lausir dagar eru í þessari viku.</p>
+          <Link
+            href="/dagatal/laust"
+            className="mt-4 flex min-h-11 items-center justify-center rounded-xl bg-green-700 px-4 text-sm font-medium text-white transition-colors hover:bg-green-800"
+          >
+            Sjá alla lausa daga
+          </Link>
+        </>
       ) : (
-        <DayPicker days={allDays} value={selected} onChange={setSelected} />
+        <>
+          <p className="mb-2 text-sm text-stone-600">Veldu dagana sem þú óskar eftir.</p>
+          <DayForm
+            label="Dagar til að óska eftir"
+            days={days}
+            notes={notes}
+            withMessage
+            action={createRequest.bind(null, week.id)}
+            submitLabel="Senda beiðni"
+            submittingLabel="Sendir…"
+            successMessage="Beiðni send"
+            doneHref={backHref}
+          />
+        </>
       )}
-      <textarea
-        value={senderMessage}
-        onChange={(e) => setSenderMessage(e.target.value)}
-        placeholder="Skilaboð (valkvætt)..."
-        rows={3}
-        className="mt-4 w-full rounded-xl border border-stone-200 px-3 py-2 text-sm text-stone-800 placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-green-700"
-      />
-      <button
-        type="button"
-        onClick={handleSubmit}
-        disabled={loading || selected.length === 0}
-        className="mt-6 w-full rounded-xl bg-green-700 py-3 text-sm font-medium text-white transition-colors hover:bg-green-800 disabled:opacity-50"
-      >
-        {loading ? 'Sendir...' : 'Senda beiðni'}
-      </button>
-    </div>
+    </FormPage>
   )
 }

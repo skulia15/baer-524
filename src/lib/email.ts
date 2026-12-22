@@ -1,12 +1,14 @@
 import 'server-only'
+import type { ActionResult } from '@/lib/result'
+import { after } from 'next/server'
 import { Resend } from 'resend'
 
 // Constructed lazily: `new Resend()` throws without an API key, which would
 // break every module importing this one in environments without email.
 let resend: Resend | null = null
 
-function appUrl(path: string): string {
-  const base = process.env.NEXT_PUBLIC_APP_URL ?? 'https://baer524.vercel.app'
+export function appUrl(path: string): string {
+  const base = process.env.NEXT_PUBLIC_APP_URL ?? 'https://www.baer524.is'
   return `${base.replace(/\/$/, '')}${path}`
 }
 
@@ -17,7 +19,7 @@ const HTML_ESCAPES: Record<string, string> = {
   '"': '&quot;',
   "'": '&#39;',
 }
-const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => HTML_ESCAPES[c])
+export const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => HTML_ESCAPES[c])
 
 // Body for notification emails, linking to `path` in the app.
 // `message` and `senderMessage` may contain user input (decline reasons, notes).
@@ -30,15 +32,32 @@ export function notificationEmailHtml(
   return `<p>Bær 524: ${escapeHtml(message)}</p>${note}<p><a href="${escapeHtml(appUrl(path))}">Opna í appi</a></p>`
 }
 
-export async function sendEmail(to: string, subject: string, html: string) {
-  if (!process.env.RESEND_API_KEY) return
+/** Sends an email now. Resend reports failures in its result instead of throwing. */
+export async function deliverEmail(
+  to: string,
+  subject: string,
+  html: string,
+): Promise<ActionResult> {
+  if (!process.env.RESEND_API_KEY) return { error: 'RESEND_API_KEY vantar' }
   resend ??= new Resend(process.env.RESEND_API_KEY)
-  await resend.emails
-    .send({
+  try {
+    const { error } = await resend.emails.send({
       from: process.env.EMAIL_FROM ?? 'Bær 524 <noreply@baer524.is>',
       to,
       subject,
       html,
     })
-    .catch((err) => console.error('[email] send failed:', err))
+    if (!error) return { success: true }
+    console.error('[email] send failed:', error)
+    return { error: error.message }
+  } catch (err) {
+    console.error('[email] send failed:', err)
+    return { error: 'Náði ekki sambandi við póstþjónustu' }
+  }
+}
+
+/** Sends an email once the response is out; `after` keeps the function alive until it is done */
+export function sendEmail(to: string, subject: string, html: string) {
+  if (!process.env.RESEND_API_KEY) return
+  after(() => deliverEmail(to, subject, html))
 }

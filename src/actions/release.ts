@@ -1,24 +1,20 @@
 'use server'
 
+import { getActor } from '@/lib/actor'
 import { isAdmin } from '@/lib/admin'
-import { areDaysInWeek } from '@/lib/dates'
-import { createClient } from '@/lib/supabase/server'
+import { areDaysInWeek, today } from '@/lib/dates'
+import { dbError } from '@/lib/errors'
+import { type Cancelled, notify, notifyCancelled } from '@/lib/notify'
+import type { ActionResult } from '@/lib/result'
 import { createServiceClient } from '@/lib/supabase/service'
 
-export async function releaseDays(weekAllocationId: string, dates: string[]) {
-  const supabase = await createClient()
-
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
-  if (!user) return { error: 'Ekki innskráður' }
-
-  const { data: profile } = await supabase
-    .from('profile')
-    .select('role, household_id, email')
-    .eq('id', user.id)
-    .single()
-  if (!profile) return { error: 'Prófíll ekki fundinn' }
+export async function releaseDays(
+  weekAllocationId: string,
+  dates: string[],
+): Promise<ActionResult> {
+  const actor = await getActor()
+  if ('error' in actor) return actor
+  const { supabase, user, profile } = actor
 
   const { data: allocation } = await supabase
     .from('week_allocation')
@@ -30,80 +26,67 @@ export async function releaseDays(weekAllocationId: string, dates: string[]) {
   if (allocation.household_id !== profile.household_id) {
     return { error: 'Þetta er ekki þín vika' }
   }
-
-  const canRelease = profile.role === 'head' || isAdmin(user)
-  if (!canRelease) {
+  if (profile.role !== 'head' && !isAdmin(user)) {
     return { error: 'Aðeins eigendur geta losað daga' }
   }
 
+  if (allocation.type !== 'household') {
+    return { error: 'Ekki er hægt að losa daga í sameiginlegri viku' }
+  }
   if (!areDaysInWeek(dates, allocation.week_start)) {
     return { error: 'Dagar verða að vera innan vikunnar' }
   }
+  if (dates.some((d) => d < today())) return { error: 'Ekki er hægt að losa liðna daga' }
 
-  const { error } = await createServiceClient()
+  // Days already released or taken are left as they are
+  const { data: added, error } = await createServiceClient()
     .from('day_release')
-    .insert(
+    .upsert(
       dates.map((date) => ({
         week_allocation_id: weekAllocationId,
         date,
         status: 'released' as const,
         claimed_by_household_id: null,
       })),
+      { onConflict: 'week_allocation_id,date', ignoreDuplicates: true },
     )
-  if (error) return { error: error.message }
+    .select('date')
+  if (error) return dbError('releaseDays', error)
+  if (!added?.length) return { error: 'Dagarnir eru þegar lausir eða teknir' }
 
   const { data: households } = await supabase
     .from('household')
-    .select('id')
+    .select('id, name')
     .eq('house_id', (allocation.year as { house_id: string }).house_id)
-    .neq('id', profile.household_id)
-
-  if (households) {
-    const { data: profiles } = await supabase
-      .from('profile')
-      .select('id')
-      .in(
-        'household_id',
-        households.map((h) => h.id),
-      )
-
-    if (profiles) {
-      await createServiceClient()
-        .from('notification')
-        .insert(
-          profiles.map((p) => ({
-            user_id: p.id,
-            type: 'release' as const,
-            reference_id: weekAllocationId,
-            reference_type: 'week_allocation',
-            message: `${dates.length} dagur/dagar losaðir í viku ${allocation.week_number}`,
-            read: false,
-          })),
-        )
-    }
-  }
+  const name = households?.find((h) => h.id === profile.household_id)?.name
+  const { data: others } = await createServiceClient()
+    .from('profile')
+    .select('id, email')
+    .in(
+      'household_id',
+      (households ?? []).map((h) => h.id).filter((id) => id !== profile.household_id),
+    )
+  const count = `${added.length} ${added.length === 1 ? 'dag' : 'daga'}`
+  await notify(others ?? [], {
+    type: 'release',
+    message: `${name} losaði ${count} í viku ${allocation.week_number}`,
+    reference: { type: 'week_allocation', id: weekAllocationId },
+  })
 
   return { success: true }
 }
 
-export async function setDayPlans(weekAllocationId: string, dates: string[]) {
-  const supabase = await createClient()
-
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
-  if (!user) return { error: 'Ekki innskráður' }
-
-  const { data: profile } = await supabase
-    .from('profile')
-    .select('household_id')
-    .eq('id', user.id)
-    .single()
-  if (!profile) return { error: 'Prófíll ekki fundinn' }
+export async function setDayPlans(
+  weekAllocationId: string,
+  dates: string[],
+): Promise<ActionResult> {
+  const actor = await getActor()
+  if ('error' in actor) return actor
+  const { supabase, profile } = actor
 
   const { data: alloc } = await supabase
     .from('week_allocation')
-    .select('household_id, type')
+    .select('household_id, type, week_start')
     .eq('id', weekAllocationId)
     .single()
   // Own weeks: the owning household plans its days. Shared weeks: every household may sign up.
@@ -111,62 +94,64 @@ export async function setDayPlans(weekAllocationId: string, dates: string[]) {
   if (!alloc || (!isShared && alloc.household_id !== profile.household_id)) {
     return { error: 'Ekki heimild' }
   }
+  if (dates.length > 0 && !areDaysInWeek(dates, alloc.week_start)) {
+    return { error: 'Dagar verða að vera innan vikunnar' }
+  }
+  if (!isShared && dates.length > 0) {
+    const { data: taken, error } = await supabase
+      .from('day_release')
+      .select('id')
+      .eq('week_allocation_id', weekAllocationId)
+      .eq('status', 'claimed')
+      .in('date', dates)
+    if (error) return dbError('setDayPlans', error)
+    if (taken.length > 0) return { error: 'Önnur fjölskylda á einhvern þessara daga' }
+  }
 
-  await supabase
-    .from('day_plan')
-    .delete()
-    .eq('week_allocation_id', weekAllocationId)
-    .eq('household_id', profile.household_id)
-
+  // Add before removing, so a failure halfway never loses saved days
   if (dates.length > 0) {
-    const { error } = await supabase.from('day_plan').insert(
+    const { error } = await supabase.from('day_plan').upsert(
       dates.map((date) => ({
         week_allocation_id: weekAllocationId,
         date,
         household_id: profile.household_id,
       })),
+      { onConflict: 'week_allocation_id,date,household_id', ignoreDuplicates: true },
     )
-    if (error) return { error: error.message }
+    if (error) return dbError('setDayPlans', error)
+  }
+
+  const { data: saved, error: readErr } = await supabase
+    .from('day_plan')
+    .select('id, date')
+    .eq('week_allocation_id', weekAllocationId)
+    .eq('household_id', profile.household_id)
+  if (readErr) return dbError('setDayPlans', readErr)
+  const removed = (saved ?? []).filter((p) => !dates.includes(p.date)).map((p) => p.id)
+  if (removed.length > 0) {
+    const { error } = await supabase.from('day_plan').delete().in('id', removed)
+    if (error) return dbError('setDayPlans', error)
   }
 
   return { success: true }
 }
 
-export async function retractRelease(dayReleaseIds: string[]) {
-  const supabase = await createClient()
+export async function retractRelease(dayReleaseIds: string[]): Promise<ActionResult> {
+  const actor = await getActor()
+  if ('error' in actor) return actor
+  if (actor.profile.role !== 'head' && !isAdmin(actor.user)) {
+    return { error: 'Aðeins eigendur geta afturkallað lausa daga' }
+  }
 
-  const {
-    data: { user },
-  } = await supabase.auth.getUser()
-  if (!user) return { error: 'Ekki innskráður' }
-
-  const { data: profile } = await supabase
-    .from('profile')
-    .select('household_id')
-    .eq('id', user.id)
-    .single()
-  if (!profile) return { error: 'Prófíll ekki fundinn' }
-
-  // Verify all rows belong to the caller's household before deleting
-  const { data: rows } = await supabase
-    .from('day_release')
-    .select('id, week_allocation:week_allocation_id(household_id)')
-    .in('id', dayReleaseIds)
-    .eq('status', 'released')
-
-  if (!rows || rows.length !== dayReleaseIds.length) {
+  const { data: result, error } = await createServiceClient().rpc('retract_release', {
+    p_days: dayReleaseIds,
+    p_household: actor.profile.household_id,
+  })
+  if (error) return dbError('retractRelease', error)
+  if (result.status !== 'ok') {
     return { error: 'Einn eða fleiri dagar fundust ekki eða eru þegar teknir' }
   }
 
-  const allOwned = rows.every(
-    (r) =>
-      (r.week_allocation as unknown as { household_id: string } | null)?.household_id ===
-      profile.household_id,
-  )
-  if (!allOwned) return { error: 'Þetta eru ekki þínir dagar' }
-
-  const { error } = await createServiceClient().from('day_release').delete().in('id', dayReleaseIds)
-
-  if (error) return { error: error.message }
+  await notifyCancelled(result.cancelled as Cancelled, 'dagarnir eru ekki lengur lausir')
   return { success: true }
 }

@@ -63,7 +63,10 @@ export interface Request {
   requested_days: string[]
   status: RequestStatus
   decline_reason: string | null
-  created_by: string
+  /** Why it was cancelled; null when its sender withdrew it */
+  cancel_reason: 'taken' | 'retracted' | 'week_moved' | null
+  sender_message: string | null
+  created_by: string | null
   created_at: string
   resolved_at: string | null
 }
@@ -86,7 +89,10 @@ export interface SwapProposal {
   days_b: string[]
   status: SwapStatus
   decline_reason: string | null
-  created_by: string
+  /** Why it was cancelled; null when its sender withdrew it */
+  cancel_reason: 'taken' | 'retracted' | 'week_moved' | null
+  sender_message: string | null
+  created_by: string | null
   created_at: string
   resolved_at: string | null
 }
@@ -94,7 +100,7 @@ export interface SwapProposal {
 export interface AllocationChange {
   id: string
   year_id: string
-  changed_by: string
+  changed_by: string | null
   change_type: 'rotation_order' | 'spring_week'
   old_value: unknown
   new_value: unknown
@@ -135,7 +141,7 @@ export interface ShoppingItem {
   house_id: string
   name: string
   reported_by_household_id: string | null
-  created_by: string
+  created_by: string | null
   created_at: string
   bought_at: string | null
   bought_by_household_id: string | null
