@@ -10,7 +10,7 @@ import { FormError, inputClass } from '@/components/ui/form-fields'
 import { callAction } from '@/lib/call-action'
 import { formatRelativeTime } from '@/lib/dates'
 import type { ActionResult } from '@/lib/result'
-import { Trash2 } from 'lucide-react'
+import { Check, Trash2 } from 'lucide-react'
 import { useRouter } from 'next/navigation'
 import { useEffect, useState, useTransition } from 'react'
 
@@ -260,10 +260,11 @@ function ItemRow({
           type="button"
           onClick={handleBought}
           disabled={pending}
-          aria-label={`Keypt: ${name}`}
-          className="min-h-11 shrink-0 rounded-lg border border-green-200 bg-green-50 px-4 text-sm font-medium text-green-800 transition-colors hover:bg-green-100"
+          aria-label={`Merkja keypt: ${name}`}
+          title="Merkja keypt"
+          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-stone-300 bg-white text-stone-600 transition-colors hover:border-green-700 hover:text-green-700"
         >
-          Keypt
+          <Check className="h-5 w-5" aria-hidden="true" />
         </button>
       )}
       <button
