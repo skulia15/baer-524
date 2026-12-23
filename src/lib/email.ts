@@ -7,6 +7,8 @@ import { Resend } from 'resend'
 // break every module importing this one in environments without email.
 let resend: Resend | null = null
 
+const sender = () => process.env.EMAIL_FROM ?? 'Bær 524 <noreply@baer524.is>'
+
 export function appUrl(path: string): string {
   const base = process.env.NEXT_PUBLIC_APP_URL ?? 'https://www.baer524.is'
   return `${base.replace(/\/$/, '')}${path}`
@@ -42,7 +44,7 @@ export async function deliverEmail(
   resend ??= new Resend(process.env.RESEND_API_KEY)
   try {
     const { error } = await resend.emails.send({
-      from: process.env.EMAIL_FROM ?? 'Bær 524 <noreply@baer524.is>',
+      from: sender(),
       to,
       subject,
       html,
@@ -56,8 +58,22 @@ export async function deliverEmail(
   }
 }
 
-/** Sends an email once the response is out; `after` keeps the function alive until it is done */
-export function sendEmail(to: string, subject: string, html: string) {
-  if (!process.env.RESEND_API_KEY) return
-  after(() => deliverEmail(to, subject, html))
+/**
+ * Emails each person separately once the response is out; `after` keeps the function alive
+ * until it is done. One batch call, since a call per person can hit Resend's rate limit.
+ */
+export function sendEmail(to: string[], subject: string, html: string) {
+  if (!process.env.RESEND_API_KEY || to.length === 0) return
+  resend ??= new Resend(process.env.RESEND_API_KEY)
+  const { batch } = resend
+  after(async () => {
+    try {
+      const { error } = await batch.send(
+        to.map((address) => ({ from: sender(), to: address, subject, html })),
+      )
+      if (error) console.error('[email] send failed:', error)
+    } catch (err) {
+      console.error('[email] send failed:', err)
+    }
+  })
 }

@@ -1,7 +1,13 @@
 'use client'
 
 import { ActionBar } from '@/components/ui/action-bar'
-import { type ApprovedSwap, type CalendarWeek, swappedFrom } from '@/lib/calendar'
+import {
+  type ApprovedSwap,
+  type CalendarWeek,
+  type Plan,
+  confirmedDays,
+  swappedFrom,
+} from '@/lib/calendar'
 import type { NextStay } from '@/lib/next-stay'
 import type { DayRelease, Household } from '@/types/db'
 import { ChevronLeft, ChevronRight, LayoutGrid, List, type LucideIcon } from 'lucide-react'
@@ -25,6 +31,8 @@ import { WeekRow } from './week-row'
 export interface CalendarData {
   weeks: CalendarWeek[]
   releases: DayRelease[]
+  /** Days from today on that households have confirmed */
+  plans: Plan[]
   households: Household[]
   currentHouseholdId: string
   year: number
@@ -198,6 +206,7 @@ export function CalendarView({
 function WeekList({
   weeks,
   releases,
+  plans,
   households,
   currentHouseholdId,
   year,
@@ -225,6 +234,7 @@ function WeekList({
       week={week}
       household={householdMap.get(week.household_id ?? '') ?? null}
       releases={releases.filter((r) => r.week_allocation_id === week.id)}
+      confirmed={confirmedDays(week, plans, releases, today).length}
       isOwn={week.household_id === currentHouseholdId}
       today={today}
       swappedFrom={householdMap.get(swappedFrom(week, approvedSwaps) ?? '') ?? null}

@@ -6,7 +6,7 @@ import {
   getHouseholdSharedStyle,
   getHouseholdStyle,
 } from '@/lib/colors'
-import { formatWeekRange } from '@/lib/dates'
+import { formatWeekRange, weekDates } from '@/lib/dates'
 import { weekHref } from '@/lib/rotation-year'
 import type { DayRelease, Household } from '@/types/db'
 import Link from 'next/link'
@@ -16,6 +16,8 @@ interface WeekRowProps {
   week: CalendarWeek
   household: Household | null
   releases: DayRelease[]
+  /** Number of coming days the household has confirmed */
+  confirmed: number
   isOwn: boolean
   today: string
   swappedFrom: Household | null
@@ -28,6 +30,7 @@ export function WeekRow({
   week,
   household,
   releases,
+  confirmed,
   isOwn,
   today,
   swappedFrom,
@@ -38,6 +41,9 @@ export function WeekRow({
   const taken = releases.filter((r) => r.status === 'claimed')
   const takenBy = [...new Set(taken.map((r) => r.claimed_by_household_id))]
   const takenByName = takenBy.length === 1 ? households.get(takenBy[0] ?? '')?.name : undefined
+
+  const undecided =
+    weekDates(week.week_start).filter((d) => d >= today).length - free.length - confirmed
 
   const badges: { text: string; className: string }[] = []
   if (!isShared && free.length > 0) {
@@ -52,6 +58,15 @@ export function WeekRow({
     badges.push({
       text: takenByName ? `${what} – ${takenByName}` : what,
       className: 'bg-white/90 text-stone-900',
+    })
+  }
+
+  if (confirmed > 0) {
+    // Days that others have taken are not the household's to confirm
+    const all = undecided <= taken.filter((r) => r.date >= today).length
+    badges.push({
+      text: `✓ ${all ? 'Staðfest' : plural(confirmed, 'dagur staðfestur', 'dagar staðfestir')}`,
+      className: 'bg-white/90 text-green-800',
     })
   }
 

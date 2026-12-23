@@ -1,9 +1,16 @@
 import 'server-only'
-import { notificationEmailHtml, sendEmail } from '@/lib/email'
+import { escapeHtml, notificationEmailHtml, sendEmail } from '@/lib/email'
+import { notificationHref } from '@/lib/notification-href'
 import { createServiceClient } from '@/lib/supabase/service'
 import type { NotificationType } from '@/types/db'
 
 type Recipient = { id: string; email: string }
+
+/**
+ * Emails marked `trial` reach the families only when FAMILY_EMAILS is 'on'. Until then the
+ * admin gets them instead, with a line saying who they were for.
+ */
+export const isTrial = () => process.env.FAMILY_EMAILS !== 'on'
 
 export async function headsOf(householdId: string | null): Promise<Recipient[]> {
   if (!householdId) return []
@@ -30,37 +37,53 @@ export async function notify(
     message,
     reference,
     email,
+    once = false,
+    saveFor = recipients,
   }: {
     type: NotificationType
     message: string
     reference: { type: 'request' | 'swap_proposal' | 'week_allocation'; id: string }
-    email?: { subject: string; note?: string | null }
+    /** `path` is the page to open; requests and swaps have their own */
+    email?: { subject: string; note?: string | null; path?: string; trial?: boolean }
+    /** Do nothing if it can't be saved, for types the database allows only once per person */
+    once?: boolean
+    /** Who sees it in the app, if not the same people */
+    saveFor?: Recipient[]
   },
 ) {
-  if (recipients.length === 0) return
+  if (recipients.length === 0 || saveFor.length === 0) return
+  const referenceColumns = { reference_id: reference.id, reference_type: reference.type }
   const { error } = await createServiceClient()
     .from('notification')
     .insert(
-      recipients.map((r) => ({
+      saveFor.map((r) => ({
         user_id: r.id,
         type,
-        reference_id: reference.id,
-        reference_type: reference.type,
+        ...referenceColumns,
         message,
         read: false,
       })),
     )
-  // The change itself is already saved, so a lost notification must not report it as failed
-  if (error) console.error('[notify]', error)
+  if (error) {
+    // 23505: a unique index says it was sent before
+    if (once && error.code === '23505') return
+    // The change itself is already saved, so a lost notification must not report it as failed
+    console.error('[notify]', error)
+    if (once) return
+  }
 
   if (!email) return
-  const path =
-    reference.type === 'request'
-      ? `/tilkynningar/beidni/${reference.id}`
-      : `/tilkynningar/skipti/${reference.id}`
-  for (const r of recipients) {
-    sendEmail(r.email, email.subject, notificationEmailHtml(message, path, email.note))
+  const path = email.path ?? notificationHref(referenceColumns, new Map())
+  const to = recipients.map((r) => r.email)
+  const html = notificationEmailHtml(message, path, email.note)
+  if (email.trial && isTrial()) {
+    const admin = process.env.ADMIN_EMAIL
+    if (!admin) return
+    const wouldReach = `<p>Prufa, aðeins send þér. Hefði farið á: ${escapeHtml(to.join(', '))}</p>`
+    sendEmail([admin], `[Prufa] ${email.subject}`, html + wouldReach)
+    return
   }
+  sendEmail(to, email.subject, html)
 }
 
 export type Cancelled = {

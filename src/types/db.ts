@@ -116,6 +116,7 @@ export type NotificationType =
   | 'allocation_changed'
   | 'member_action_pending'
   | 'auto_cancelled'
+  | 'stay_reminder'
 
 export interface Notification {
   id: string

@@ -1,4 +1,10 @@
-import { type CalendarWeek, SHARED_WEEK_NAMES, isMonthOver, swappedFrom } from '@/lib/calendar'
+import {
+  type CalendarWeek,
+  SHARED_WEEK_NAMES,
+  confirmedDays,
+  isMonthOver,
+  swappedFrom,
+} from '@/lib/calendar'
 import { FREE_CLASS, getHouseholdStyle, getHouseholdTint } from '@/lib/colors'
 import { weekHref } from '@/lib/rotation-year'
 import type { Household } from '@/types/db'
@@ -34,6 +40,8 @@ const SHARED_COLOR = '#9ca3af'
 
 interface Props extends CalendarData {
   month: number // 1-indexed
+  /** For months outside the year the calendar is showing */
+  showYear: boolean
   /** Holiday names by 'yyyy-MM-dd' */
   holidays: Map<string, string>
 }
@@ -48,6 +56,7 @@ interface Day {
   isFree: boolean
   isPast: boolean
   isSwapped: boolean
+  isConfirmed: boolean
 }
 
 /** Neighbouring days with the same key are drawn as one bar */
@@ -57,8 +66,10 @@ const barKey = ({ week, owner, takenBy, isFree, isPast, isSwapped }: Day) =>
 export function MonthGrid({
   year,
   month,
+  showYear,
   weeks,
   releases,
+  plans,
   households,
   currentHouseholdId,
   holidays,
@@ -70,6 +81,7 @@ export function MonthGrid({
   const startOffset = (new Date(year, month - 1, 1).getDay() + 6) % 7 // Monday = 0
   const householdMap = new Map(households.map((h) => [h.id, h]))
   const releaseByDate = new Map(releases.map((r) => [r.date, r]))
+  const confirmed = new Set(weeks.flatMap((w) => confirmedDays(w, plans, releases, today)))
   const columnOf = (day: number) => (startOffset + day - 1) % 7
 
   const getDayInfo = (day: number): Day => {
@@ -86,6 +98,7 @@ export function MonthGrid({
       isFree: release?.status === 'released' && date >= today,
       isPast: date < today,
       isSwapped: !!week && swappedFrom(week, approvedSwaps) !== null,
+      isConfirmed: confirmed.has(date),
     }
   }
   // One day extra on each side, to see whether a bar carries on into the next month
@@ -103,13 +116,17 @@ export function MonthGrid({
     const isStart = keys[day] !== keys[day - 1]
 
     // A bar is drawn once per row, from its first cell there and over the ones after it
-    let span = 0
-    if (isStart || column === 0 || day === 1) {
-      span = 1
-      while (column + span < 7 && day + span <= daysInMonth && keys[day + span] === keys[day]) {
-        span++
-      }
+    const isRowStart = column === 0 || day === 1
+    const spanWhile = (continues: (day: number) => boolean) => {
+      let span = 1
+      while (column + span < 7 && day + span <= daysInMonth && continues(day + span)) span++
+      return span
     }
+    const span = isStart || isRowStart ? spanWhile((d) => keys[d] === keys[day]) : 0
+    const confirmedSpan =
+      info.isConfirmed && (isStart || isRowStart || !days[day - 1].isConfirmed)
+        ? spanWhile((d) => days[d].isConfirmed && keys[d] === keys[day])
+        : 0
 
     return (
       <DayCell
@@ -123,6 +140,7 @@ export function MonthGrid({
         isStart={isStart}
         isEnd={keys[day] !== keys[day + span]}
         span={span}
+        confirmedSpan={confirmedSpan}
         filter={filter}
       />
     )
@@ -137,7 +155,7 @@ export function MonthGrid({
       {/* Sticks below the calendar's own 56px header */}
       <div className="sticky top-14 z-10 bg-white">
         <h2 className="px-1 pt-1 text-base font-semibold capitalize text-stone-800">
-          {MONTH_NAMES[month - 1]}
+          {MONTH_NAMES[month - 1]} {showYear && year}
         </h2>
         <div className="grid grid-cols-7" aria-hidden="true">
           {DAY_NAMES.map((d) => (
@@ -173,6 +191,8 @@ interface DayCellProps extends Day {
   isEnd: boolean
   /** Cells the bar covers, starting here; 0 when it starts in an earlier cell */
   span: number
+  /** The same for the line under confirmed days */
+  confirmedSpan: number
   filter: string | null
 }
 
@@ -186,12 +206,14 @@ function DayCell({
   isFree,
   isPast,
   isSwapped,
+  isConfirmed,
   currentHouseholdId,
   holiday,
   isToday,
   isStart,
   isEnd,
   span,
+  confirmedSpan,
   filter,
 }: DayCellProps) {
   const sharedName = week && SHARED_WEEK_NAMES[week.type]
@@ -259,6 +281,21 @@ function DayCell({
           </span>
         </span>
       )}
+      {/* Takes up room, so only rows with confirmed days get taller */}
+      {isConfirmed && (
+        <span className="pointer-events-none relative mt-[30px] h-[18px]">
+          {confirmedSpan > 0 && (
+            <span
+              className={`absolute left-0 top-0 z-[1] px-0.5 ${isDimmed ? 'opacity-25' : ''}`}
+              style={{ width: `${confirmedSpan * 100}%` }}
+            >
+              <span className="block overflow-hidden whitespace-nowrap border-t-2 border-green-700 pl-1 text-[11px] font-medium leading-4 text-green-800">
+                ✓{confirmedSpan > 1 && ' Staðfest'}
+              </span>
+            </span>
+          )}
+        </span>
+      )}
     </>
   )
 
@@ -281,6 +318,7 @@ function DayCell({
     sharedName && `sameiginleg vika, ${sharedName}`,
     takenBy && `frátekið, ${takenBy.name}`,
     isFree && 'laust',
+    isConfirmed && 'staðfest',
     isPast && 'liðinn',
     holiday,
   ]

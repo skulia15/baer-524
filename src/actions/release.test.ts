@@ -8,6 +8,12 @@ vi.mock('@/lib/supabase/service', () => ({
   })),
 }))
 
+vi.mock('@/lib/email', async (original) => ({
+  ...(await original<typeof import('@/lib/email')>()),
+  sendEmail: vi.fn(),
+}))
+
+import { sendEmail } from '@/lib/email'
 import { createClient } from '@/lib/supabase/server'
 import type { FakeDb } from '@/test/fake-supabase'
 import { useDb } from '@/test/use-db'
@@ -185,7 +191,9 @@ describe('releaseDays — some days already out', () => {
     expect(await releaseDays(WEEK.a10, WEEK10_DAYS)).toEqual({ success: true })
     expect(db.rows('day_release')).toHaveLength(7)
     expect(db.rows('day_release')[0].status).toBe('claimed')
-    expect(db.rows('notification')[0].message).toBe('A losaði 6 daga í viku 10')
+    expect(db.rows('notification')[0].message).toBe(
+      'A losaði 6 daga í viku 10: fös 6. mar – mið 11. mar',
+    )
     expect((await releaseDays(WEEK.a10, WEEK10_DAYS)).error).toContain('þegar lausir')
   })
 
@@ -194,6 +202,35 @@ describe('releaseDays — some days already out', () => {
     vi.setSystemTime(new Date('2026-03-07T12:00:00Z'))
     expect((await releaseDays(WEEK.a10, WEEK10_DAYS)).error).toContain('liðna')
     expect(db.rows('day_release')).toHaveLength(0)
+  })
+})
+
+describe('releaseDays — email', () => {
+  it('goes to the admin alone unless family emails are on', async () => {
+    vi.stubEnv('ADMIN_EMAIL', 'admin@x.is')
+    vi.stubEnv('FAMILY_EMAILS', '')
+    useDb(world(USER.headA))
+    vi.mocked(sendEmail).mockClear()
+
+    await releaseDays(WEEK.a10, [WEEK10_DAYS[0]])
+
+    expect(vi.mocked(sendEmail).mock.calls).toEqual([
+      [['admin@x.is'], '[Prufa] Dagar lausir í Bæ', expect.stringContaining('b@x.is, c@x.is')],
+    ])
+  })
+
+  it('goes to the other families only, with a link to the week', async () => {
+    vi.stubEnv('FAMILY_EMAILS', 'on')
+    process.env.NEXT_PUBLIC_APP_URL = 'https://baer.test'
+    useDb(world(USER.headA))
+
+    await releaseDays(WEEK.a10, [WEEK10_DAYS[0]])
+
+    expect(vi.mocked(sendEmail)).toHaveBeenLastCalledWith(
+      ['b@x.is', 'c@x.is'],
+      'Dagar lausir í Bæ',
+      expect.stringContaining('href="https://baer.test/dagatal/vika/10?ar=2026"'),
+    )
   })
 })
 

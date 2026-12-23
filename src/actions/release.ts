@@ -2,10 +2,12 @@
 
 import { getActor } from '@/lib/actor'
 import { isAdmin } from '@/lib/admin'
+import { formatDays, plural } from '@/lib/booking-text'
 import { areDaysInWeek, today } from '@/lib/dates'
 import { dbError } from '@/lib/errors'
 import { type Cancelled, notify, notifyCancelled } from '@/lib/notify'
 import type { ActionResult } from '@/lib/result'
+import { weekHref } from '@/lib/rotation-year'
 import { createServiceClient } from '@/lib/supabase/service'
 
 export async function releaseDays(
@@ -18,7 +20,7 @@ export async function releaseDays(
 
   const { data: allocation } = await supabase
     .from('week_allocation')
-    .select('*, year:year_id(house_id)')
+    .select('*, year:year_id(house_id, year)')
     .eq('id', weekAllocationId)
     .single()
   if (!allocation) return { error: 'Vika ekki fundin' }
@@ -54,10 +56,11 @@ export async function releaseDays(
   if (error) return dbError('releaseDays', error)
   if (!added?.length) return { error: 'Dagarnir eru þegar lausir eða teknir' }
 
+  const { house_id, year } = allocation.year as { house_id: string; year: number }
   const { data: households } = await supabase
     .from('household')
     .select('id, name')
-    .eq('house_id', (allocation.year as { house_id: string }).house_id)
+    .eq('house_id', house_id)
   const name = households?.find((h) => h.id === profile.household_id)?.name
   const { data: others } = await createServiceClient()
     .from('profile')
@@ -66,11 +69,17 @@ export async function releaseDays(
       'household_id',
       (households ?? []).map((h) => h.id).filter((id) => id !== profile.household_id),
     )
-  const count = `${added.length} ${added.length === 1 ? 'dag' : 'daga'}`
+  const count = plural(added.length, 'dag', 'daga')
+  const days = formatDays(added.map((d) => d.date))
   await notify(others ?? [], {
     type: 'release',
-    message: `${name} losaði ${count} í viku ${allocation.week_number}`,
+    message: `${name} losaði ${count} í viku ${allocation.week_number}: ${days}`,
     reference: { type: 'week_allocation', id: weekAllocationId },
+    email: {
+      subject: 'Dagar lausir í Bæ',
+      path: weekHref(year, allocation.week_number),
+      trial: true,
+    },
   })
 
   return { success: true }

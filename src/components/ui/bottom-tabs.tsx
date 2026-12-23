@@ -32,7 +32,8 @@ export function BottomTabs({ unreadCount }: BottomTabsProps) {
       </Link>
       <div className="mx-auto flex max-w-[430px] items-center justify-around md:flex-col md:items-stretch md:gap-1">
         {tabs.map(({ href, label, Icon }) => {
-          const isActive = pathname.startsWith(href)
+          // The admin page is reached from the settings
+          const isActive = (pathname === '/admin' ? '/stillingar' : pathname).startsWith(href)
           const isNotif = href === '/tilkynningar'
           return (
             <Link

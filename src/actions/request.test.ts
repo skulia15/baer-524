@@ -470,7 +470,7 @@ describe('createRequest — validation', () => {
 
     const requestId = db.rows('request')[0].id
     expect(vi.mocked(sendEmail)).toHaveBeenLastCalledWith(
-      'a@x.is',
+      ['a@x.is'],
       expect.any(String),
       expect.stringContaining(`href="https://baer.test/tilkynningar/beidni/${requestId}"`),
     )

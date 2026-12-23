@@ -1,7 +1,13 @@
 import { CalendarView } from '@/components/calendar/calendar-view'
 import { VIEW_COOKIE, parseViewMode } from '@/components/calendar/view-mode'
 import { isAdmin } from '@/lib/admin'
-import { type ApprovedSwap, type CalendarWeek, calendarYear } from '@/lib/calendar'
+import {
+  type ApprovedSwap,
+  type CalendarWeek,
+  type Plan,
+  calendarYear,
+  lastMonth,
+} from '@/lib/calendar'
 import { today } from '@/lib/dates'
 import { loadNextStay, loadOpenDays } from '@/lib/open-days'
 import { loadPending } from '@/lib/pending'
@@ -22,7 +28,11 @@ export default async function DagatalPage({
 
   // By date rather than rotation year: the first days of January usually belong to the
   // last week of the year before.
-  const inYear = { from: `${year}-01-01`, to: `${year}-12-31` }
+  const inYear = {
+    from: `${year}-01-01`,
+    // Day 0 of a month is the last day of the one before
+    to: new Date(Date.UTC(year, lastMonth(year, today()), 0)).toISOString().slice(0, 10),
+  }
   const [
     yearResult,
     weekResult,
@@ -53,13 +63,16 @@ export default async function DagatalPage({
   ])
   if (yearResult.error) throw new Error(`Could not load year: ${yearResult.error.message}`)
   const weeks: CalendarWeek[] = rows(weekResult).map(({ y, ...w }) => ({ ...w, year: y.year }))
-  const releases = rows(
-    await supabase
-      .from('day_release')
-      .select('*')
-      .gte('date', inYear.from)
-      .lte('date', weeks.at(-1)?.week_end ?? inYear.to),
-  ) as DayRelease[]
+  const lastDay = weeks.at(-1)?.week_end ?? inYear.to
+  const [releaseResult, planResult] = await Promise.all([
+    supabase.from('day_release').select('*').gte('date', inYear.from).lte('date', lastDay),
+    supabase
+      .from('day_plan')
+      .select('week_allocation_id, date, household_id')
+      .gte('date', today())
+      .lte('date', lastDay),
+  ])
+  const releases = rows(releaseResult) as DayRelease[]
 
   const order: string[] = yearResult.data?.rotation_order ?? []
   const households = (rows(householdResult) as Household[]).sort(
@@ -70,6 +83,7 @@ export default async function DagatalPage({
     <CalendarView
       weeks={weeks}
       releases={releases}
+      plans={rows(planResult) as Plan[]}
       households={households}
       currentHouseholdId={profile.household_id}
       year={year}

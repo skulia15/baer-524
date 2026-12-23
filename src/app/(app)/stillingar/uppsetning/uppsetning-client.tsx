@@ -176,7 +176,9 @@ export function UppsetningClient({
           <section>
             <h2 className="mb-1 font-medium text-stone-800">Snúningsröð</h2>
             <p className="mb-3 text-sm text-stone-600">
-              Haltu fingri á fjölskyldu og dragðu til að breyta röðinni. Sú efsta fær viku 1.
+              <span className="pointer-fine:hidden">Haltu fingri á fjölskyldu og dragðu</span>
+              <span className="hidden pointer-fine:inline">Dragðu fjölskyldu</span> til að breyta
+              röðinni. Sú efsta fær viku 1.
             </p>
             <RotationSorter
               households={households}

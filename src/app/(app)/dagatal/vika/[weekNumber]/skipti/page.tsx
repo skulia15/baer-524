@@ -1,5 +1,6 @@
 import { FormPage } from '@/components/week/form-page'
-import { SwapForm, type SwapWeek } from '@/components/week/swap-form'
+import type { SwapWeek } from '@/components/week/swap-calendar'
+import { SwapForm } from '@/components/week/swap-form'
 import { formatWeekRange, today, weekDates } from '@/lib/dates'
 import { unavailableDays } from '@/lib/day-notes'
 import { upcomingWeeks } from '@/lib/open-days'
@@ -19,15 +20,16 @@ export default async function SkiptiPage(props: WeekPageProps) {
       .select('week_allocation_id, date, status')
       .eq('status', 'claimed')
       .gte('date', today()),
-    supabase.from('household').select('id, name'),
+    supabase.from('household').select('id, name, color'),
   ])
   const claimedRows = rows(claimed)
-  const nameById = new Map(rows(households).map((h) => [h.id, h.name as string]))
+  const ownerById = new Map(rows(households).map((h) => [h.id, h]))
 
   const mine: SwapWeek[] = []
   const others: SwapWeek[] = []
   for (const w of upcoming) {
-    if (w.type !== 'household' || !w.household_id) continue
+    const owner = ownerById.get(w.household_id ?? '')
+    if (w.type !== 'household' || !owner) continue
     const days = weekDates(w.week_start)
     const notes = unavailableDays(
       days,
@@ -36,9 +38,8 @@ export default async function SkiptiPage(props: WeekPageProps) {
     )
     if (days.every((d) => notes[d])) continue
     const isMine = w.household_id === profile.household_id
-    const owner = isMine ? '' : `${nameById.get(w.household_id)} · `
-    const label = `V.${w.week_number} · ${owner}${formatWeekRange(w.week_start, w.week_end)}`
-    ;(isMine ? mine : others).push({ id: w.id, year: w.year, label, days, notes })
+    const label = `V.${w.week_number} · ${formatWeekRange(w.week_start, w.week_end)}`
+    ;(isMine ? mine : others).push({ id: w.id, label, owner, days, notes })
   }
 
   const backHref = weekHref(week.year, week.week_number)

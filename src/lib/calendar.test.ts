@@ -1,6 +1,6 @@
 import type { WeekAllocation } from '@/types/db'
 import { describe, expect, it } from 'vitest'
-import { calendarYear, isMonthOver, swappedFrom } from './calendar'
+import { calendarYear, confirmedDays, isMonthOver, lastMonth, swappedFrom } from './calendar'
 
 describe('calendarYear', () => {
   it('opens the year today is in, even while the last rotation year is running', () => {
@@ -41,5 +41,41 @@ describe('swappedFrom', () => {
   it('uses the latest swap when a week moved twice', () => {
     const swaps = [swap('w1', 'A', 'w2', 'B'), swap('w1', 'B', 'w3', 'C')]
     expect(swappedFrom(week('w1', 'C'), swaps)).toBe('B')
+  })
+})
+
+describe('lastMonth', () => {
+  it('carries on into the next year only late in the current one', () => {
+    expect(lastMonth(2026, '2026-06-15')).toBe(12)
+    expect(lastMonth(2026, '2026-12-23')).toBe(14)
+    expect(lastMonth(2027, '2026-12-23')).toBe(12)
+  })
+})
+
+describe('confirmedDays', () => {
+  const week = {
+    id: 'w',
+    year_id: 'y',
+    week_number: 10,
+    week_start: '2026-03-05',
+    week_end: '2026-03-11',
+    type: 'household',
+    household_id: 'A',
+  } as const
+  const plan = (date: string, household_id = 'A') => ({
+    week_allocation_id: 'w',
+    date,
+    household_id,
+  })
+
+  it('leaves out past days, days given up since, and other households', () => {
+    expect(
+      confirmedDays(
+        week,
+        [plan('2026-03-05'), plan('2026-03-06'), plan('2026-03-07'), plan('2026-03-08', 'B')],
+        [{ week_allocation_id: 'w', date: '2026-03-07' }],
+        '2026-03-06',
+      ),
+    ).toEqual(['2026-03-06'])
   })
 })

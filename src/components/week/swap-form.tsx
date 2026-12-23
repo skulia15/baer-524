@@ -1,19 +1,10 @@
 'use client'
 
 import { createSwap } from '@/actions/swap'
-import { DayPicker } from '@/components/forms/day-picker'
 import { MessageField } from '@/components/forms/message-field'
 import { useSubmit } from '@/hooks/use-submit'
-import type { DayNotes } from '@/lib/day-notes'
 import { useState } from 'react'
-
-export type SwapWeek = {
-  id: string
-  year: number
-  label: string
-  days: string[]
-  notes: DayNotes
-}
+import { SwapCalendar, type SwapSide, type SwapWeek } from './swap-calendar'
 
 interface SwapFormProps {
   mine: SwapWeek[]
@@ -26,8 +17,8 @@ interface SwapFormProps {
 export function SwapForm({ mine, others, currentId, doneHref }: SwapFormProps) {
   const { submit, submitting } = useSubmit()
   const has = (weeks: SwapWeek[]) => weeks.some((w) => w.id === currentId)
-  const [give, setGive] = useState({ week: has(mine) ? currentId : '', days: [] as string[] })
-  const [get, setGet] = useState({ week: has(others) ? currentId : '', days: [] as string[] })
+  const [give, setGive] = useState<SwapSide>({ week: has(mine) ? currentId : '', days: [] })
+  const [get, setGet] = useState<SwapSide>({ week: has(others) ? currentId : '', days: [] })
   const [message, setMessage] = useState('')
 
   return (
@@ -41,8 +32,8 @@ export function SwapForm({ mine, others, currentId, doneHref }: SwapFormProps) {
         )
       }}
     >
-      <WeekDays id="give" label="Þú gefur" weeks={mine} value={give} onChange={setGive} />
-      <WeekDays id="get" label="Þú færð" weeks={others} value={get} onChange={setGet} />
+      <SwapCalendar id="give" label="Þú gefur" weeks={mine} value={give} onChange={setGive} />
+      <SwapCalendar id="get" label="Þú færð" weeks={others} value={get} onChange={setGet} />
       <MessageField
         id="message"
         label="Skilaboð (valfrjálst)"
@@ -57,54 +48,5 @@ export function SwapForm({ mine, others, currentId, doneHref }: SwapFormProps) {
         {submitting ? 'Sendir…' : 'Senda tillögu'}
       </button>
     </form>
-  )
-}
-
-interface WeekDaysProps {
-  id: string
-  label: string
-  weeks: SwapWeek[]
-  value: { week: string; days: string[] }
-  onChange: (value: { week: string; days: string[] }) => void
-}
-
-function WeekDays({ id, label, weeks, value, onChange }: WeekDaysProps) {
-  const selected = weeks.find((w) => w.id === value.week)
-  const years = [...new Set(weeks.map((w) => w.year))]
-
-  return (
-    <section className="mb-6">
-      <label htmlFor={id} className="mb-1 block text-sm font-semibold text-stone-900">
-        {label}
-      </label>
-      <select
-        id={id}
-        value={value.week}
-        onChange={(e) => onChange({ week: e.target.value, days: [] })}
-        className="mb-1 min-h-12 w-full rounded-xl border border-stone-300 bg-white px-3 text-stone-900 focus:border-green-600 focus:outline-none focus:ring-2 focus:ring-green-600/20"
-      >
-        <option value="">Veldu viku</option>
-        {years.map((year) => (
-          <optgroup key={year} label={String(year)}>
-            {weeks
-              .filter((w) => w.year === year)
-              .map((w) => (
-                <option key={w.id} value={w.id}>
-                  {w.label}
-                </option>
-              ))}
-          </optgroup>
-        ))}
-      </select>
-      {selected && (
-        <DayPicker
-          label={`${label}: dagar`}
-          days={selected.days}
-          notes={selected.notes}
-          value={value.days}
-          onChange={(days) => onChange({ ...value, days })}
-        />
-      )}
-    </section>
   )
 }

@@ -124,6 +124,10 @@ class Query implements PromiseLike<{ data: unknown; error: unknown; count?: numb
     this.filters.push((r) => String(r[col]) > String(v))
     return this
   }
+  lte(col: string, v: unknown) {
+    this.filters.push((r) => String(r[col]) <= String(v))
+    return this
+  }
   is(col: string, v: unknown) {
     this.filters.push((r) => (r[col] ?? null) === v)
     return this
@@ -266,7 +270,10 @@ export class FakeDb {
         admin: {
           createUser: async ({ email }: { email: string }) => {
             if (Object.values(this.authEmails).includes(email)) {
-              return { data: { user: null }, error: { message: 'User already registered', code: 'email_exists' } }
+              return {
+                data: { user: null },
+                error: { message: 'User already registered', code: 'email_exists' },
+              }
             }
             const id = newId()
             this.authEmails[id] = email

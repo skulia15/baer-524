@@ -32,6 +32,7 @@ it('on 2 January shows today inside the last week of the previous rotation year'
       ]}
       households={[sigurjon]}
       currentHouseholdId="S"
+      plans={[]}
       approvedSwaps={[]}
       filter={null}
     />,
@@ -73,6 +74,7 @@ it('draws one bar per stay, named after whoever has the days', () => {
       releases={[claimed('2026-12-12'), claimed('2026-12-13')]}
       households={[sigurjon, maggi]}
       currentHouseholdId="M"
+      plans={[]}
       approvedSwaps={[]}
       filter={null}
     />,
@@ -85,4 +87,36 @@ it('draws one bar per stay, named after whoever has the days', () => {
     ['Maggi', '200'],
     ['Sigurjón', '300'],
   ])
+})
+
+it('in December carries on into January and marks confirmed days', () => {
+  const week = {
+    id: 'w53',
+    year_id: 'y26',
+    year: 2026,
+    week_number: 53,
+    week_start: '2026-12-31',
+    week_end: '2027-01-06',
+    type: 'household' as const,
+    household_id: 'S',
+  }
+  const plan = (date: string) => ({ week_allocation_id: 'w53', date, household_id: 'S' })
+  const html = renderToStaticMarkup(
+    <CalendarGridView
+      year={2026}
+      today="2026-12-23"
+      weeks={[week]}
+      releases={[]}
+      plans={[plan('2027-01-02'), plan('2027-01-03')]}
+      households={[sigurjon]}
+      currentHouseholdId="S"
+      approvedSwaps={[]}
+      filter={null}
+    />,
+  )
+
+  expect(html).toContain('janúar 2027')
+  expect(html).not.toContain('febrúar 2027') // no weeks there yet
+  expect(html).toContain('laugardagur 2. janúar, Sigurjón, þín vika, staðfest')
+  expect(html.match(/✓ Staðfest/g)).toHaveLength(1)
 })
